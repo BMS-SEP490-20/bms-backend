@@ -17,6 +17,7 @@ public class EmailService : IEmailService
 {
     private readonly ILogger<EmailService> _logger;
     private readonly EmailSettings _emailSettings;
+    private readonly string _frontendBaseUrl;
 
     private static string? FirstNonEmpty(params string?[] values)
     {
@@ -33,6 +34,12 @@ public class EmailService : IEmailService
 
         var emailSection = configuration.GetSection("Email");
         var legacySection = configuration.GetSection(EmailSettings.SectionName);
+
+        _frontendBaseUrl = (FirstNonEmpty(
+            configuration["FrontendUrl"],
+            configuration["PublicFrontendUrl"],
+            Environment.GetEnvironmentVariable("PUBLIC_FRONTEND_URL"),
+            "https://bmslab.tech") ?? "https://bmslab.tech").TrimEnd('/');
 
         _emailSettings = new EmailSettings
         {
@@ -305,7 +312,7 @@ public class EmailService : IEmailService
                         </div>
                         <p style="font-size:13px; color:#64748b;">Vì lý do bảo mật hồ sơ y tế, Quý khách vui lòng đổi mật khẩu sau lần đăng nhập đầu tiên.</p>
                         <div style="text-align:center; margin:22px 0;">
-                            <a href="http://localhost:3000/login" class="btn">Đăng Nhập Cổng Bệnh Nhân BMS</a>
+                            <a href="{{_frontendBaseUrl}}/login" class="btn">Đăng Nhập Cổng Bệnh Nhân BMS</a>
                         </div>
                     </div>
                     <div class="footer">&copy; 2026 BMS Health System · Bảo mật theo tiêu chuẩn ISO 15189</div>
@@ -512,7 +519,7 @@ public class EmailService : IEmailService
         """;
     }
 
-    private static string BuildTestResultEmailTemplate(
+    private string BuildTestResultEmailTemplate(
         string patientName,
         string testOrderId,
         string packageName,
@@ -597,8 +604,8 @@ public class EmailService : IEmailService
                     </div>
 
                     <div style="text-align: center; margin: 24px 0;">
-                        <a href="http://localhost:3000/patient/test-history" class="btn" style="margin: 6px;">Xem Kết Quả Xét Nghiệm</a>
-                        <a href="http://localhost:3000/login" class="btn" style="background: #475569; margin: 6px;">Đăng Nhập Cổng Bệnh Nhân</a>
+                        <a href="{{_frontendBaseUrl}}/patient/test-history" class="btn" style="margin: 6px;">Xem Kết Quả Xét Nghiệm</a>
+                        <a href="{{_frontendBaseUrl}}/login" class="btn" style="background: #475569; margin: 6px;">Đăng Nhập Cổng Bệnh Nhân</a>
                     </div>
 
                     <p style="font-size: 12px; color: #94a3b8; text-align: center; margin-bottom: 0;">
