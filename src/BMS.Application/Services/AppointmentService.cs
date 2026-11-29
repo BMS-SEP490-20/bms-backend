@@ -524,6 +524,8 @@ namespace BMS.Application.Services
                 PatientId = !string.IsNullOrWhiteSpace(dto.PatientId) ? dto.PatientId : dto.CreatedBy,
                 DoctorId = dto.DoctorId ?? dto.DoctorShiftId,
                 PackageId = dto.PackageId ?? dto.TestPackageId,
+                PackageCode = dto.PackageCode ?? dto.PackageId ?? dto.TestPackageId,
+                RoomId = dto.RoomId,
                 AppointmentDate = appointmentDate,
                 StartTime = startTime,
                 EndTime = endTime,

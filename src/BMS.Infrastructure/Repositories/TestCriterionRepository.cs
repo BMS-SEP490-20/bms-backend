@@ -294,6 +294,26 @@ public sealed class TestCriterionRepository :
         var entity = await GetByIdAsync(id, ct);
         if (entity == null) return;
 
+        if (_context.Database != null && !string.IsNullOrWhiteSpace(entity.CriterionCode))
+        {
+            var codeUpper = entity.CriterionCode.Trim().ToUpperInvariant();
+            var pkgCol = _context.Database.GetCollection<BsonDocument>("service_packages");
+            var fb = Builders<BsonDocument>.Filter;
+            var inActivePkg = await pkgCol.Find(fb.And(
+                fb.Ne("IsDeleted", true),
+                fb.Ne("is_deleted", true),
+                fb.Or(fb.Eq("IsActive", true), fb.Eq("is_active", true)),
+                fb.Or(fb.Eq("Tests.Code", codeUpper), fb.Eq("tests.code", codeUpper))
+            )).Limit(1).AnyAsync(ct);
+
+            if (inActivePkg)
+            {
+                throw new BMS.Core.Exceptions.ConflictStateException(
+                    "CRITERION_IN_USE",
+                    $"Không thể ngừng kích hoạt chỉ số '{entity.CriterionCode}' vì đang nằm trong gói dịch vụ xét nghiệm đang hoạt động.");
+            }
+        }
+
         entity.IsActive = false;
         entity.UpdatedAt = DateTime.UtcNow;
 
