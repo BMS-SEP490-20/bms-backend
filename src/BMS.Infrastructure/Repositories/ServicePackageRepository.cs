@@ -98,22 +98,47 @@ public sealed class ServicePackageRepository : IServicePackageRepository
     {
         try
         {
+            var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void AddCandidate(string? raw)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) return;
+                var trimmed = raw.Trim();
+                candidates.Add(trimmed);
+                candidates.Add(trimmed.ToUpperInvariant());
+                if (trimmed.StartsWith("PKG-", StringComparison.OrdinalIgnoreCase))
+                {
+                    var withoutPrefix = trimmed[4..].Trim();
+                    if (!string.IsNullOrEmpty(withoutPrefix))
+                    {
+                        candidates.Add(withoutPrefix);
+                        candidates.Add(withoutPrefix.ToUpperInvariant());
+                    }
+                }
+                else
+                {
+                    candidates.Add($"PKG-{trimmed.ToUpperInvariant()}");
+                }
+            }
+
+            AddCandidate(id);
+            AddCandidate(code);
+            var candidateArr = candidates.ToArray();
+
             var fb = Builders<BsonDocument>.Filter;
-            var inactiveAppointmentStatuses = new[] { "Cancelled", "Completed", "Rejected", "NoShow" };
+            var cancelledAppointmentStatuses = new object[] { "Cancelled", "Rejected", "NoShow", 5, 6 };
 
             var appointments = _db.GetCollection<BsonDocument>("appointments");
             var packageMatch = fb.Or(
-                fb.Eq("packageId", id),
-                fb.Eq("packageId", code),
-                fb.Eq("package_id", id),
-                fb.Eq("package_id", code),
-                fb.Eq("packageCode", code),
-                fb.Eq("service_package_id", id),
-                fb.Eq("service_package_code", code),
-                fb.AnyEq("test_packages", id),
-                fb.AnyEq("test_packages", code));
+                fb.In("packageId", candidateArr),
+                fb.In("package_id", candidateArr),
+                fb.In("packageCode", candidateArr),
+                fb.In("package_code", candidateArr),
+                fb.In("service_package_id", candidateArr),
+                fb.In("service_package_code", candidateArr),
+                fb.AnyIn("test_packages", candidateArr),
+                fb.AnyIn("package_ids", candidateArr));
 
-            var activeAppointmentFilter = fb.Nin("status", inactiveAppointmentStatuses);
+            var activeAppointmentFilter = fb.Nin("status", cancelledAppointmentStatuses);
             var inAppointment = await appointments.Find(fb.And(packageMatch, activeAppointmentFilter))
                 .Limit(1)
                 .AnyAsync(ct);
@@ -121,12 +146,30 @@ public sealed class ServicePackageRepository : IServicePackageRepository
 
             var testOrders = _db.GetCollection<BsonDocument>("test_orders");
             var orderMatch = fb.Or(
-                fb.Eq("package_id", id),
-                fb.Eq("package_code", code),
-                fb.Eq("service_package_id", id),
-                fb.Eq("service_package_code", code));
-            var activeOrderFilter = fb.Nin("status", new object[] { 5, 6, "Completed", "Cancelled" });
-            return await testOrders.Find(fb.And(orderMatch, activeOrderFilter))
+                fb.In("package_id", candidateArr),
+                fb.In("package_code", candidateArr),
+                fb.In("packageId", candidateArr),
+                fb.In("packageCode", candidateArr),
+                fb.In("service_package_id", candidateArr),
+                fb.In("service_package_code", candidateArr),
+                fb.In("items.test_code", candidateArr),
+                fb.In("items.testCode", candidateArr));
+            var activeOrderFilter = fb.Nin("status", new object[] { 6, "Cancelled" });
+            var inOrder = await testOrders.Find(fb.And(orderMatch, activeOrderFilter))
+                .Limit(1)
+                .AnyAsync(ct);
+            if (inOrder) return true;
+
+            var bloodSamples = _db.GetCollection<BsonDocument>("blood_samples");
+            var sampleMatch = fb.Or(
+                fb.In("package_id", candidateArr),
+                fb.In("package_code", candidateArr),
+                fb.In("packageId", candidateArr),
+                fb.In("packageCode", candidateArr));
+            var activeSampleFilter = fb.And(
+                fb.Ne("is_deleted", true),
+                fb.Nin("status", new object[] { 6, "Rejected", "Cancelled" }));
+            return await bloodSamples.Find(fb.And(sampleMatch, activeSampleFilter))
                 .Limit(1)
                 .AnyAsync(ct);
         }

@@ -5,7 +5,7 @@ public sealed class PasswordResetOptions
     public const string SectionName = "PasswordReset";
 
     /// <summary>Trang đặt lại mật khẩu của frontend; token được nối vào query (?token=...).</summary>
-    public string ResetPasswordUrl { get; set; } = "http://localhost:5175/reset-password";
+    public string ResetPasswordUrl { get; set; } = "https://bmslab.tech/reset-password";
 
     /// <summary>Thời hạn token (phút).</summary>
     public int TokenMinutes { get; set; } = 30;
