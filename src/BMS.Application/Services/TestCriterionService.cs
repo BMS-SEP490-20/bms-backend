@@ -130,8 +130,15 @@ public class TestCriterionService : ITestCriterionService
             return (false, "Test criterion not found.");
         }
 
-        await _repository.DeactivateAsync(id, ct);
-        return (true, "Test criterion has been safely deactivated (historical test results preserved).");
+        try
+        {
+            await _repository.DeactivateAsync(id, ct);
+            return (true, "Test criterion has been safely deactivated (historical test results preserved).");
+        }
+        catch (BMS.Core.Exceptions.AppException ex)
+        {
+            return (false, ex.Message);
+        }
     }
 
     /// <summary>

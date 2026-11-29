@@ -186,15 +186,31 @@ public sealed class ShiftRepository : IShiftRepository
         try
         {
             var fb = Builders<BsonDocument>.Filter;
-            var inactiveStatuses = new[] { "Cancelled", "Rejected" };
+            var inactiveStatuses = new object[] { "Cancelled", "Rejected", "NoShow", 5, 6 };
 
             var idMatches = new List<FilterDefinition<BsonDocument>>
             {
-                fb.Eq("doctor_shift_id", shiftId)
+                fb.Eq("doctor_shift_id", shiftId),
+                fb.Eq("doctorShiftId", shiftId)
             };
             if (ObjectId.TryParse(shiftId, out var oid))
             {
                 idMatches.Add(fb.Eq("doctor_shift_id", oid));
+            }
+
+            var shift = await GetByIdAsync(shiftId, ct);
+            if (shift != null && !string.IsNullOrWhiteSpace(shift.DoctorId))
+            {
+                var dayStart = shift.ShiftDate.Date;
+                var dayEnd = dayStart.AddDays(1);
+                var docMatch = fb.And(
+                    fb.Or(fb.Eq("doctorId", shift.DoctorId), fb.Eq("doctor_id", shift.DoctorId)),
+                    fb.Or(
+                        fb.And(fb.Gte("appointmentDate", dayStart), fb.Lt("appointmentDate", dayEnd)),
+                        fb.And(fb.Gte("appointment_date", dayStart), fb.Lt("appointment_date", dayEnd))
+                    )
+                );
+                idMatches.Add(docMatch);
             }
 
             var filter = fb.And(

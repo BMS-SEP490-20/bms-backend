@@ -6,6 +6,8 @@ namespace BMS.Application.DTOs.Appointment
     {
         public string? TestPackageId { get; set; }
         public string? PackageId { get; set; }
+        public string? PackageCode { get; set; }
+        public string? RoomId { get; set; }
         public string? DoctorShiftId { get; set; }
         public string? DoctorId { get; set; }
         public string? Status { get; set; }

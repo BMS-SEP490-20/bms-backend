@@ -13,6 +13,7 @@ namespace BMS.Infrastructure.Repositories;
 public sealed class LabRoomRepository : ILabRoomRepository
 {
     private const string RoomIdPrefix = "R";
+    private readonly IMongoDatabase _database;
     private readonly IMongoCollection<LabRoom> _rooms;
     private readonly IMongoCollection<BsonDocument> _doctorRooms;
     private readonly IMongoCollection<BsonDocument> _accounts;
@@ -20,6 +21,7 @@ public sealed class LabRoomRepository : ILabRoomRepository
     /// <summary>Creates the repository bound to <c>lab_rooms</c>, <c>doctor_rooms</c>, and <c>accounts</c>.</summary>
     public LabRoomRepository(IMongoDatabase database)
     {
+        _database = database;
         _rooms = database.GetCollection<LabRoom>("lab_rooms");
         _doctorRooms = database.GetCollection<BsonDocument>("doctor_rooms");
         _accounts = database.GetCollection<BsonDocument>("accounts");
@@ -259,6 +261,37 @@ public sealed class LabRoomRepository : ILabRoomRepository
     /// <inheritdoc />
     public async Task<bool> SoftDeleteAsync(string id, CancellationToken ct = default)
     {
+        var trimmed = (id ?? string.Empty).Trim();
+        if (!string.IsNullOrEmpty(trimmed))
+        {
+            var fb = Builders<BsonDocument>.Filter;
+            var shiftsCol = _database.GetCollection<BsonDocument>("doctor_shifts");
+            var hasShift = await shiftsCol.Find(fb.And(
+                fb.Or(fb.Eq("room_id", trimmed), fb.Eq("roomId", trimmed), fb.Eq("RoomId", trimmed)),
+                fb.Nin("status", new object[] { "Cancelled", "Rejected" })
+            )).Limit(1).AnyAsync(ct);
+
+            if (hasShift)
+            {
+                throw new BMS.Core.Exceptions.ConflictStateException(
+                    "LAB_ROOM_IN_USE",
+                    $"Không thể xóa phòng '{trimmed}' vì đang có ca trực nhân sự được phân bổ tại phòng này.");
+            }
+
+            var apptsCol = _database.GetCollection<BsonDocument>("appointments");
+            var hasAppt = await apptsCol.Find(fb.And(
+                fb.Or(fb.Eq("roomId", trimmed), fb.Eq("room_id", trimmed)),
+                fb.Nin("status", new object[] { "Cancelled", "Rejected", "NoShow", 5, 6 })
+            )).Limit(1).AnyAsync(ct);
+
+            if (hasAppt)
+            {
+                throw new BMS.Core.Exceptions.ConflictStateException(
+                    "LAB_ROOM_IN_USE",
+                    $"Không thể xóa phòng '{trimmed}' vì đang có lịch hẹn bệnh nhân sử dụng phòng này.");
+            }
+        }
+
         var result = await _rooms.UpdateOneAsync(ById(id), Builders<LabRoom>.Update.Set(r => r.IsDeleted, true), cancellationToken: ct);
         if (result.MatchedCount > 0) return true;
 
