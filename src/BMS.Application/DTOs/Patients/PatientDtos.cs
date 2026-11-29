@@ -2,25 +2,61 @@ using System.ComponentModel.DataAnnotations;
 
 namespace BMS.Application.DTOs.Patients;
 
-public sealed class PatientVitalsDto
+public sealed class PatientVitalsDto : IValidatableObject
 {
-    [Range(20, 260, ErrorMessage = "Chiều cao phải từ 20 đến 260 cm.")]
+    [Range(30, 250, ErrorMessage = "Chiều cao phải từ 30 đến 250 cm.")]
     public double? HeightCm { get; set; }
 
-    [Range(0.5, 400, ErrorMessage = "Cân nặng phải từ 0.5 đến 400 kg.")]
+    [Range(1.0, 300.0, ErrorMessage = "Cân nặng phải từ 1.0 đến 300.0 kg.")]
     public double? WeightKg { get; set; }
 
     [StringLength(30)]
     public string? BloodPressure { get; set; }
 
-    [Range(20, 260, ErrorMessage = "Nhịp tim phải từ 20 đến 260 bpm.")]
+    [Range(30, 250, ErrorMessage = "Nhịp tim phải từ 30 đến 250 bpm.")]
     public int? HeartRateBpm { get; set; }
 
-    [Range(30, 45, ErrorMessage = "Nhiệt độ cơ thể phải từ 30 đến 45 °C.")]
+    [Range(34.0, 43.0, ErrorMessage = "Nhiệt độ cơ thể phải từ 34.0 đến 43.0 °C.")]
     public double? TemperatureC { get; set; }
 
     [Range(50, 100, ErrorMessage = "SpO2 phải từ 50 đến 100%.")]
     public int? Spo2Percent { get; set; }
+
+    [Range(6, 60, ErrorMessage = "Nhịp thở phải từ 6 đến 60 lần/phút.")]
+    public int? RespiratoryRate { get; set; }
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (!string.IsNullOrWhiteSpace(BloodPressure))
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(BloodPressure.Trim(), @"^(\d{2,3})\s*/\s*(\d{2,3})$");
+            if (!match.Success)
+            {
+                yield return new ValidationResult("Huyết áp phải theo định dạng Tâm thu/Tâm trương (ví dụ: 120/80).", [nameof(BloodPressure)]);
+            }
+            else
+            {
+                var sys = int.Parse(match.Groups[1].Value);
+                var dia = int.Parse(match.Groups[2].Value);
+                if (sys is < 60 or > 260)
+                    yield return new ValidationResult("Huyết áp tâm thu phải từ 60 đến 260 mmHg.", [nameof(BloodPressure)]);
+                if (dia is < 35 or > 150)
+                    yield return new ValidationResult("Huyết áp tâm trương phải từ 35 đến 150 mmHg.", [nameof(BloodPressure)]);
+                if (sys < dia + 15)
+                    yield return new ValidationResult("Huyết áp tâm thu phải lớn hơn tâm trương tối thiểu 15 mmHg.", [nameof(BloodPressure)]);
+            }
+        }
+
+        if (HeightCm is > 0 && WeightKg is > 0)
+        {
+            var hM = HeightCm.Value / 100.0;
+            var bmi = WeightKg.Value / (hM * hM);
+            if (bmi is < 8.0 or > 80.0)
+            {
+                yield return new ValidationResult($"Chỉ số BMI ({bmi:0.1}) không hợp lý về mặt sinh học (8.0 – 80.0). Vui lòng kiểm tra lại chiều cao và cân nặng.", [nameof(HeightCm), nameof(WeightKg)]);
+            }
+        }
+    }
 }
 
 public sealed class PatientDependentDto
@@ -95,9 +131,9 @@ public sealed class CreateGuestProfileRequest : IValidatableObject
             {
                 yield return new ValidationResult("Ngày sinh không được ở tương lai.", [nameof(DateOfBirth)]);
             }
-            else if (dobUtc.Year < 1900)
+            else if (dobUtc < DateTime.UtcNow.AddYears(-130) || dobUtc.Year < 1900)
             {
-                yield return new ValidationResult("Ngày sinh không hợp lệ (phải từ năm 1900 trở đi).", [nameof(DateOfBirth)]);
+                yield return new ValidationResult("Ngày sinh không hợp lệ (tuổi tối đa 130 năm).", [nameof(DateOfBirth)]);
             }
         }
 

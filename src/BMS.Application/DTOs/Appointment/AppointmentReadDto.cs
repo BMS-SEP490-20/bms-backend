@@ -17,6 +17,13 @@ namespace BMS.Application.DTOs.Appointment
         public string CreatedBy { get; set; } = string.Empty;
         public string? PatientId { get; set; }
         public string? PatientName { get; set; }
+        public string? PatientCode { get; set; }
+        public string? IdentityCardNumber { get; set; }
+        public string? PatientPhone { get; set; }
+        public string? PatientEmail { get; set; }
+        public string? PatientAddress { get; set; }
+        public DateTime? PatientDob { get; set; }
+        public string? PatientGender { get; set; }
         public DateTime? CreatedAt { get; set; }
         public string? LabAssignmentId { get; set; }
         public DateTime? AppointmentTime { get; set; }

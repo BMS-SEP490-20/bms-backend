@@ -6,7 +6,7 @@ namespace BMS.Application.DTOs.QC
     /// <summary>
     /// Data transfer object for creating a new Quality Control flag.
     /// </summary>
-    public class CreateQcFlagDto
+    public class CreateQcFlagDto : IValidatableObject
     {
         public string? FlagCode { get; set; }
 
@@ -30,6 +30,16 @@ namespace BMS.Application.DTOs.QC
         public string? SampleBarcode { get; set; }
         public string? TriggeredBy { get; set; }
         public string? ResolutionNotes { get; set; }
+
+        public System.Collections.Generic.IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+        {
+            if (ObservedValue <= 0)
+                yield return new ValidationResult("Giá trị quan sát QC (ObservedValue) phải lớn hơn 0.", new[] { nameof(ObservedValue) });
+            if (TargetValue <= 0)
+                yield return new ValidationResult("Giá trị đích QC (TargetValue) phải lớn hơn 0.", new[] { nameof(TargetValue) });
+            if (LowerLimit < 0 || UpperLimit <= 0 || LowerLimit >= UpperLimit)
+                yield return new ValidationResult("Giới hạn dưới (LowerLimit) phải không âm và nhỏ hơn giới hạn trên (UpperLimit).", new[] { nameof(LowerLimit), nameof(UpperLimit) });
+        }
     }
 
     /// <summary>

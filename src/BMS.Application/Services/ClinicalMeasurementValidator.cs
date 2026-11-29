@@ -19,7 +19,7 @@ public static class ClinicalMeasurementValidator
     private static readonly Dictionary<string, MeasurementRule> Rules = new(StringComparer.OrdinalIgnoreCase)
     {
         ["RBC"] = new(0.5, 12.0, false, "T/L"),
-        ["HGB"] = new(15.0, 260.0, false, "g/L"),
+        ["HGB"] = new(25.0, 260.0, false, "g/L"),
         ["HCT"] = new(5.0, 85.0, false, "%"),
         ["MCV"] = new(40.0, 160.0, false, "fL"),
         ["MCH"] = new(10.0, 60.0, false, "pg"),
@@ -61,6 +61,18 @@ public static class ClinicalMeasurementValidator
         ["K"] = new(1.0, 12.0, false, "mmol/L"),
         ["CL"] = new(60.0, 150.0, false, "mmol/L"),
         ["CA_ION"] = new(0.3, 3.5, false, "mmol/L"),
+        ["CA_TOTAL"] = new(0.8, 5.0, false, "mmol/L"),
+        ["MG"] = new(0.2, 4.0, false, "mmol/L"),
+
+        ["TSH"] = new(0.005, 150.0, false, "mIU/L"),
+        ["FT4"] = new(0.1, 100.0, false, "pmol/L"),
+        ["FT3"] = new(0.2, 50.0, false, "pmol/L"),
+        ["FERRITIN"] = new(1.0, 10000.0, false, "ng/mL"),
+        ["LDH"] = new(20.0, 10000.0, false, "U/L"),
+        ["AMYLASE"] = new(5.0, 5000.0, false, "U/L"),
+        ["CK_MB"] = new(0.0, 1000.0, true, "U/L"),
+        ["TROPONIN_I"] = new(0.0, 50000.0, true, "ng/L"),
+        ["D_DIMER"] = new(0.0, 20000.0, true, "ng/mL"),
 
         ["PT_SEC"] = new(5.0, 150.0, false, "s"),
         ["PT_INR"] = new(0.5, 15.0, false, "INR"),
@@ -98,7 +110,7 @@ public static class ClinicalMeasurementValidator
 
         var allowZero = criterion?.NormalMin is <= 0;
         var min = allowZero ? 0.0 : 0.0001;
-        var max = criterion?.NormalMax is > 0 ? Math.Max(criterion.NormalMax.Value * 20.0, 1000.0) : 100000.0;
+        var max = criterion?.NormalMax is > 0 ? Math.Min(Math.Max(criterion.NormalMax.Value * 10.0, 100.0), 50000.0) : 50000.0;
         return new(min, max, allowZero, unit);
     }
 
@@ -152,6 +164,10 @@ public static class ClinicalMeasurementValidator
                 throw new DomainValidationException(
                     "INVALID_WBC_DIFFERENTIAL_SUM",
                     $"Tổng tỷ lệ các dòng bạch cầu ({string.Join(" + ", wbcPresent)}) = {sum:0.#}% vượt quá 100%. Vui lòng kiểm tra lại.");
+            if (wbcPresent.Count == 5 && sum < 98.0)
+                throw new DomainValidationException(
+                    "INVALID_WBC_DIFFERENTIAL_SUM",
+                    $"Tổng tỷ lệ 5 dòng bạch cầu = {sum:0.#}% thấp hơn ngưỡng hợp lệ (98.0% – 100.5%). Vui lòng kiểm tra lại.");
         }
 
         if (numericByCode.TryGetValue("BILI_D", out var biliD) && numericByCode.TryGetValue("BILI_T", out var biliT) && biliD > biliT)
@@ -166,6 +182,27 @@ public static class ClinicalMeasurementValidator
             throw new DomainValidationException(
                 "INVALID_PROTEIN_RATIO",
                 $"Albumin (ALB = {alb} g/L) không thể lớn hơn Protein toàn phần (TP = {tp} g/L).");
+        }
+
+        var hasCholT = numericByCode.TryGetValue("CHOL_T", out var cholT) || numericByCode.TryGetValue("CHOL", out cholT);
+        if (hasCholT && numericByCode.TryGetValue("HDL_C", out var hdl) && numericByCode.TryGetValue("LDL_C", out var ldl))
+        {
+            if (hdl + ldl > cholT + 0.5)
+            {
+                throw new DomainValidationException(
+                    "INVALID_LIPID_PANEL_SUM",
+                    $"Tổng HDL-C ({hdl}) + LDL-C ({ldl}) không thể vượt quá Cholesterol toàn phần ({cholT} mmol/L).");
+            }
+        }
+
+        if (numericByCode.TryGetValue("HGB", out var hgb) && numericByCode.TryGetValue("HCT", out var hct))
+        {
+            if (Math.Abs(hct - 0.3 * hgb) > 15.0)
+            {
+                throw new DomainValidationException(
+                    "INVALID_HGB_HCT_RATIO",
+                    $"Tương quan HGB ({hgb} g/L) và HCT ({hct}%) bất hợp lý theo quy tắc sinh lý (HCT ≈ 0.3 × HGB ± 15). Vui lòng kiểm tra lại đơn vị hoặc giá trị nhập.");
+            }
         }
     }
 }

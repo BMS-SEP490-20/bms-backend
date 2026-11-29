@@ -14,6 +14,14 @@ public class CheckInSampleRequest
     public string? RejectionCode { get; set; }
 
     public string? RejectionNote { get; set; }
+
+    public bool IdentityAndLabelOk { get; set; } = true;
+    public bool CorrectTubeOk { get; set; } = true;
+    public bool SufficientVolumeOk { get; set; } = true;
+    public bool NoHemolysisOrClotOk { get; set; } = true;
+
+    [Range(0.5, 50.0, ErrorMessage = "Thể tích mẫu đo được phải từ 0.5 đến 50.0 mL.")]
+    public double? MeasuredVolumeMl { get; set; }
 }
 
 public class SampleDto
