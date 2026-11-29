@@ -51,6 +51,18 @@ public class SampleCheckInService : ISampleCheckInService
         }
         else
         {
+            if (!request.IdentityAndLabelOk || !request.CorrectTubeOk || !request.SufficientVolumeOk || !request.NoHemolysisOrClotOk)
+            {
+                throw new BMS.Core.Exceptions.DomainValidationException(
+                    "ISO_PREANALYTICAL_CRITERIA_FAILED",
+                    "Ống mẫu chưa đạt đủ 4 tiêu chí kiểm chuẩn tiền phân tích ISO 15189. Vui lòng kiểm tra hoặc chọn từ chối mẫu.");
+            }
+            if (request.MeasuredVolumeMl.HasValue && (request.MeasuredVolumeMl.Value < 0.5 || request.MeasuredVolumeMl.Value > 50.0))
+            {
+                throw new BMS.Core.Exceptions.DomainValidationException(
+                    "INVALID_SAMPLE_VOLUME",
+                    "Thể tích mẫu bệnh phẩm phải nằm trong khoảng 0.5 – 50.0 mL.");
+            }
             sample.Status = SampleStatus.Received;
             sample.ReceivedAt = DateTime.UtcNow;
             sample.ReceivedBy = technicianId;

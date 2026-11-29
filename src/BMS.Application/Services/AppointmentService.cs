@@ -391,14 +391,14 @@ namespace BMS.Application.Services
             var doctors = (await _repository.GetDoctorsByIdsAsync(doctorIds, ct)).ToDictionary(d => d.Id);
 
             var patientIds = items.Where(a => !string.IsNullOrEmpty(a.PatientId)).Select(a => a.PatientId!).Distinct();
-            var patientsDict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var patientsDict = new Dictionary<string, Patient>(StringComparer.OrdinalIgnoreCase);
             foreach (var pid in patientIds)
             {
                 var pat = await _patientRepository.GetByIdOrCodeAsync(pid, ct)
                        ?? await _patientRepository.GetByAccountIdAsync(pid, ct);
-                if (pat != null && !string.IsNullOrEmpty(pat.FullName))
+                if (pat != null)
                 {
-                    patientsDict[pid] = pat.FullName;
+                    patientsDict[pid] = pat;
                 }
             }
 
@@ -409,9 +409,9 @@ namespace BMS.Application.Services
             {
                 doctors.TryGetValue(a.DoctorId ?? string.Empty, out var doc);
                 var dto = MapToReadDto(a, doc);
-                if (!string.IsNullOrEmpty(a.PatientId) && patientsDict.TryGetValue(a.PatientId, out var pName))
+                if (!string.IsNullOrEmpty(a.PatientId) && patientsDict.TryGetValue(a.PatientId, out var pObj))
                 {
-                    dto.PatientName = pName;
+                    ApplyPatientDemographics(dto, pObj);
                 }
                 if (!string.IsNullOrWhiteSpace(a.PackageId) && packageNamesDict.TryGetValue(a.PackageId, out var pkgName))
                 {
@@ -431,14 +431,14 @@ namespace BMS.Application.Services
             var doctors = (await _repository.GetDoctorsByIdsAsync(doctorIds, ct)).ToDictionary(d => d.Id);
 
             var patientIds = list.Where(a => !string.IsNullOrEmpty(a.PatientId)).Select(a => a.PatientId!).Distinct();
-            var patientsDict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var patientsDict = new Dictionary<string, Patient>(StringComparer.OrdinalIgnoreCase);
             foreach (var pid in patientIds)
             {
                 var pat = await _patientRepository.GetByIdOrCodeAsync(pid, ct)
                        ?? await _patientRepository.GetByAccountIdAsync(pid, ct);
-                if (pat != null && !string.IsNullOrEmpty(pat.FullName))
+                if (pat != null)
                 {
-                    patientsDict[pid] = pat.FullName;
+                    patientsDict[pid] = pat;
                 }
             }
 
@@ -448,9 +448,9 @@ namespace BMS.Application.Services
             {
                 doctors.TryGetValue(a.DoctorId ?? string.Empty, out var doc);
                 var dto = MapToReadDto(a, doc);
-                if (!string.IsNullOrEmpty(a.PatientId) && patientsDict.TryGetValue(a.PatientId, out var pName))
+                if (!string.IsNullOrEmpty(a.PatientId) && patientsDict.TryGetValue(a.PatientId, out var pObj))
                 {
-                    dto.PatientName = pName;
+                    ApplyPatientDemographics(dto, pObj);
                 }
                 if (!string.IsNullOrWhiteSpace(a.PackageId) && packageNamesDict.TryGetValue(a.PackageId, out var pkgName))
                 {
@@ -472,9 +472,9 @@ namespace BMS.Application.Services
             {
                 var pat = await _patientRepository.GetByIdOrCodeAsync(a.PatientId, ct)
                        ?? await _patientRepository.GetByAccountIdAsync(a.PatientId, ct);
-                if (pat != null && !string.IsNullOrEmpty(pat.FullName))
+                if (pat != null)
                 {
-                    dto.PatientName = pat.FullName;
+                    ApplyPatientDemographics(dto, pat);
                 }
             }
             if (!string.IsNullOrWhiteSpace(a.PackageId))
@@ -487,6 +487,19 @@ namespace BMS.Application.Services
             }
             await FillDutyFromShiftAsync(a, dto, ct);
             return dto;
+        }
+
+        private static void ApplyPatientDemographics(AppointmentReadDto dto, Patient pat)
+        {
+            if (!string.IsNullOrWhiteSpace(pat.FullName))
+                dto.PatientName = pat.FullName;
+            dto.PatientCode = !string.IsNullOrWhiteSpace(pat.PatientCode) ? pat.PatientCode : pat.Id;
+            dto.IdentityCardNumber = pat.IdentityCardNumber;
+            dto.PatientPhone = pat.PhoneNumber;
+            dto.PatientEmail = pat.Email;
+            dto.PatientAddress = pat.Address;
+            dto.PatientDob = pat.DateOfBirth;
+            dto.PatientGender = pat.Gender.ToString();
         }
 
         public async Task<AppointmentReadDto> CreateAsync(AppointmentCreateDto dto, CancellationToken ct = default)

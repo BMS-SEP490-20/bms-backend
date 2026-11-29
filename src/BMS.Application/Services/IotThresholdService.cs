@@ -50,6 +50,13 @@ public class IotThresholdService : IIotThresholdService
 
     public async Task<IotThresholdDto?> UpdateThresholdAsync(string deviceId, UpdateIotThresholdRequestDto dto, string? updatedBy)
     {
+        if (!double.IsFinite(dto.LowAlert) || !double.IsFinite(dto.HighAlert) || dto.LowAlert < -40.0 || dto.HighAlert > 85.0)
+            throw new ArgumentException($"Thiết bị '{deviceId}': ngưỡng nhiệt độ phải nằm trong dải vật lý [-40°C, +85°C].");
+        if (dto.LowAlert >= dto.HighAlert)
+            throw new ArgumentException($"Thiết bị '{deviceId}': ngưỡng dưới ({dto.LowAlert}) phải nhỏ hơn ngưỡng trên ({dto.HighAlert}).");
+        if (dto.IntervalSeconds < 5 || dto.IntervalSeconds > 3600)
+            throw new ArgumentException($"Thiết bị '{deviceId}': chu kỳ đo phải từ 5 đến 3600 giây.");
+
         var entity = await _repository.GetThresholdByDeviceIdAsync(deviceId);
         if (entity == null) return null;
 
@@ -70,6 +77,8 @@ public class IotThresholdService : IIotThresholdService
 
         foreach (var item in dto.Devices)
         {
+            if (!double.IsFinite(item.LowAlert) || !double.IsFinite(item.HighAlert) || item.LowAlert < -40.0 || item.HighAlert > 85.0)
+                throw new ArgumentException($"Thiết bị '{item.DeviceId}': ngưỡng nhiệt độ phải nằm trong dải vật lý [-40°C, +85°C].");
             if (item.LowAlert >= item.HighAlert)
                 throw new ArgumentException($"Thiết bị '{item.DeviceId}': ngưỡng dưới ({item.LowAlert}) phải nhỏ hơn ngưỡng trên ({item.HighAlert}).");
             if (item.IntervalSeconds < 5 || item.IntervalSeconds > 3600)

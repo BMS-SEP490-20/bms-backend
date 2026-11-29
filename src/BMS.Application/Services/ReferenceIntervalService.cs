@@ -521,24 +521,37 @@ public class ReferenceIntervalService : IReferenceIntervalService
         double? panicLow,
         double? panicHigh)
     {
+        if (!double.IsFinite(ageMin) || !double.IsFinite(ageMax) || ageMin < 0 || ageMax < 0)
+        {
+            return (false, "Độ tuổi tham chiếu không được là số âm.");
+        }
+
         if (ageMin > ageMax)
         {
             return (false, $"Tuổi tối thiểu ({ageMin}) không được lớn hơn tuổi tối đa ({ageMax}).");
         }
 
-        if (normalMin.HasValue && normalMax.HasValue && normalMin.Value > normalMax.Value)
+        if ((normalMin.HasValue && (!double.IsFinite(normalMin.Value) || normalMin.Value < 0)) ||
+            (normalMax.HasValue && (!double.IsFinite(normalMax.Value) || normalMax.Value < 0)) ||
+            (panicLow.HasValue && (!double.IsFinite(panicLow.Value) || panicLow.Value < 0)) ||
+            (panicHigh.HasValue && (!double.IsFinite(panicHigh.Value) || panicHigh.Value < 0)))
         {
-            return (false, $"Giới hạn dưới tham chiếu ({normalMin}) không được lớn hơn giới hạn trên ({normalMax}).");
+            return (false, "Các cận tham chiếu sinh học và ngưỡng Panic không được nhận số âm.");
         }
 
-        if (panicLow.HasValue && normalMin.HasValue && panicLow.Value > normalMin.Value)
+        if (normalMin.HasValue && normalMax.HasValue && normalMin.Value >= normalMax.Value)
         {
-            return (false, $"Ngưỡng Panic nguy kịch dưới ({panicLow}) phải nhỏ hơn hoặc bằng giới hạn dưới bình thường ({normalMin}).");
+            return (false, $"Giới hạn dưới tham chiếu ({normalMin}) phải nhỏ hơn giới hạn trên ({normalMax}).");
         }
 
-        if (panicHigh.HasValue && normalMax.HasValue && panicHigh.Value < normalMax.Value)
+        if (panicLow.HasValue && normalMin.HasValue && panicLow.Value >= normalMin.Value)
         {
-            return (false, $"Ngưỡng Panic nguy kịch trên ({panicHigh}) phải lớn hơn hoặc bằng giới hạn trên bình thường ({normalMax}).");
+            return (false, $"Ngưỡng Panic nguy kịch dưới ({panicLow}) phải nhỏ hơn giới hạn dưới bình thường ({normalMin}).");
+        }
+
+        if (panicHigh.HasValue && normalMax.HasValue && panicHigh.Value <= normalMax.Value)
+        {
+            return (false, $"Ngưỡng Panic nguy kịch trên ({panicHigh}) phải lớn hơn giới hạn trên bình thường ({normalMax}).");
         }
 
         return (true, string.Empty);

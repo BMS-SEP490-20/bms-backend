@@ -78,17 +78,18 @@ public class IotTelemetryService : IIotTelemetryService
         }
 
         static bool ValidHumidity(double value) => double.IsFinite(value) && value is >= 0 and <= 100;
+        static bool ValidTemperature(double value) => double.IsFinite(value) && value is >= -40.0 and <= 85.0;
         var nowUtc = DateTime.UtcNow;
         if (request.Humidity.HasValue && !ValidHumidity(request.Humidity.Value)
-            || request.Temperature.HasValue && !double.IsFinite(request.Temperature.Value)
+            || request.Temperature.HasValue && !ValidTemperature(request.Temperature.Value)
             || request.AgeSeconds is < 0 or > 86400
             || request.Timestamp.HasValue && (request.Timestamp.Value.ToUniversalTime() > nowUtc.AddMinutes(2)
                 || request.Timestamp.Value.ToUniversalTime() < nowUtc.AddDays(-1))
             || request.BufferedReadings is { Count: > 1000 }
-            || request.BufferedReadings?.Any(x => !ValidHumidity(x.Humidity) || !double.IsFinite(x.Temperature)
+            || request.BufferedReadings?.Any(x => !ValidHumidity(x.Humidity) || !ValidTemperature(x.Temperature)
                 || x.AgeSeconds is < 0 or > 86400 || x.RecordedAt.HasValue &&
                     (x.RecordedAt.Value.ToUniversalTime() > nowUtc.AddMinutes(2) || x.RecordedAt.Value.ToUniversalTime() < nowUtc.AddDays(-1))) == true)
-            throw new DomainValidationException("INVALID_IOT_READING", "Độ ẩm phải trong 0–100%, giá trị hữu hạn và thời gian/bộ đệm hợp lệ.");
+            throw new DomainValidationException("INVALID_IOT_READING", "Nhiệt độ phải trong dải vật lý [-40°C, +85°C], độ ẩm trong 0–100%, và thời gian/bộ đệm hợp lệ.");
 
         var deviceId = string.IsNullOrWhiteSpace(request.DeviceId) ? "BMS-IOT-001" : request.DeviceId.Trim();
         var now = DateTime.UtcNow;

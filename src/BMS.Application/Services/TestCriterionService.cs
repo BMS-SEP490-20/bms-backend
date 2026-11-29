@@ -143,19 +143,27 @@ public class TestCriterionService : ITestCriterionService
         double? panicLow,
         double? panicHigh)
     {
-        if (normalMin.HasValue && normalMax.HasValue && normalMin.Value > normalMax.Value)
+        if ((normalMin.HasValue && (!double.IsFinite(normalMin.Value) || normalMin.Value < 0)) ||
+            (normalMax.HasValue && (!double.IsFinite(normalMax.Value) || normalMax.Value < 0)) ||
+            (panicLow.HasValue && (!double.IsFinite(panicLow.Value) || panicLow.Value < 0)) ||
+            (panicHigh.HasValue && (!double.IsFinite(panicHigh.Value) || panicHigh.Value < 0)))
         {
-            return (false, $"Normal minimum ({normalMin}) cannot exceed normal maximum ({normalMax}).");
+            return (false, "Clinical reference and panic bounds must be finite non-negative numbers.");
         }
 
-        if (panicLow.HasValue && normalMin.HasValue && panicLow.Value > normalMin.Value)
+        if (normalMin.HasValue && normalMax.HasValue && normalMin.Value >= normalMax.Value)
         {
-            return (false, $"Panic low critical threshold ({panicLow}) must be less than normal minimum ({normalMin}).");
+            return (false, $"Normal minimum ({normalMin}) must be strictly less than normal maximum ({normalMax}).");
         }
 
-        if (panicHigh.HasValue && normalMax.HasValue && panicHigh.Value < normalMax.Value)
+        if (panicLow.HasValue && normalMin.HasValue && panicLow.Value >= normalMin.Value)
         {
-            return (false, $"Panic high critical threshold ({panicHigh}) must be greater than normal maximum ({normalMax}).");
+            return (false, $"Panic low critical threshold ({panicLow}) must be strictly less than normal minimum ({normalMin}).");
+        }
+
+        if (panicHigh.HasValue && normalMax.HasValue && panicHigh.Value <= normalMax.Value)
+        {
+            return (false, $"Panic high critical threshold ({panicHigh}) must be strictly greater than normal maximum ({normalMax}).");
         }
 
         return (true, string.Empty);

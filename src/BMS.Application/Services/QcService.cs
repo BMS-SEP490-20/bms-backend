@@ -160,6 +160,7 @@ public class QcService : IQcService
         if (string.IsNullOrWhiteSpace(dto.AnalyteName)) throw new ArgumentException("Tên chỉ số xét nghiệm (Analyte) không được để trống.", nameof(dto));
         if (dto.TargetMean <= 0) throw new ArgumentException("Giá trị trung bình đích (Target Mean) phải lớn hơn 0.", nameof(dto));
         if (dto.TargetStandardDeviation <= 0) throw new ArgumentException("Độ lệch chuẩn đích (Target SD) phải lớn hơn 0.", nameof(dto));
+        if (dto.TargetStandardDeviation >= dto.TargetMean) throw new ArgumentException("Độ lệch chuẩn đích (Target SD) phải nhỏ hơn giá trị trung bình đích (Target Mean).", nameof(dto));
 
         var lot = new QcLot
         {
@@ -229,6 +230,26 @@ public class QcService : IQcService
         if (!_lots.TryGetValue(dto.LotId, out var lot))
         {
             throw new KeyNotFoundException($"Không tìm thấy lô QC với mã '{dto.LotId}'.");
+        }
+
+        if (!double.IsFinite(dto.MeasuredValue) || dto.MeasuredValue <= 0)
+        {
+            throw new ArgumentException("Giá trị đo nội kiểm QC phải là số dương hợp lệ (> 0).", nameof(dto));
+        }
+
+        if (!lot.IsActive)
+        {
+            throw new InvalidOperationException($"Lô nội kiểm QC '{lot.LotNumber}' đang ở trạng thái ngừng hoạt động.");
+        }
+
+        if (lot.ExpirationDate != default && lot.ExpirationDate.Date < DateTime.UtcNow.Date)
+        {
+            throw new InvalidOperationException($"Lô nội kiểm QC '{lot.LotNumber}' đã quá hạn sử dụng ({lot.ExpirationDate:dd/MM/yyyy}).");
+        }
+
+        if (!double.IsFinite(lot.TargetStandardDeviation) || lot.TargetStandardDeviation <= 0)
+        {
+            throw new InvalidOperationException($"Độ lệch chuẩn đích (Target SD) của lô '{lot.LotNumber}' không hợp lệ.");
         }
 
         var runList = _runsByLot.GetOrAdd(dto.LotId, _ => new List<QcRun>());
