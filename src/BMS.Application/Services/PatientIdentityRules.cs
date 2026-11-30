@@ -22,8 +22,10 @@ public static partial class PatientIdentityRules
         if (dateOfBirth.HasValue)
         {
             var today = System.DateTime.UtcNow.Date;
-            if (dateOfBirth.Value.Date > today)
+            if (dateOfBirth.Value.Date >= today)
                 throw new DomainValidationException("MSG-ERR-REC-02", "Ngày sinh của bệnh nhân không được vượt quá thời điểm hiện tại.");
+            if (dateOfBirth.Value.Date > today.AddYears(-18))
+                throw new DomainValidationException("MSG-ERR-REC-02", "Người đăng ký phải đủ từ 18 tuổi trở lên tính đến hiện tại.");
             if (dateOfBirth.Value.Year < 1900)
                 throw new DomainValidationException("MSG-ERR-REC-05", "Ngày sinh không hợp lệ (phải từ năm 1900 trở đi).");
         }

@@ -27,15 +27,45 @@ public class UsersController : ControllerBase
     private readonly IUserService _userService;
     private readonly IMongoDatabase _database;
     private readonly ILogger<UsersController> _logger;
+    private readonly BMS.Infrastructure.Data.BmsDbContext? _bmsDbContext;
 
     public UsersController(
         IUserService userService,
         IMongoDatabase database,
-        ILogger<UsersController> logger)
+        ILogger<UsersController> logger,
+        BMS.Infrastructure.Data.BmsDbContext? bmsDbContext = null)
     {
         _userService = userService;
         _database = database;
         _logger = logger;
+        _bmsDbContext = bmsDbContext;
+    }
+
+    /// <summary>
+    /// Validates that a supplied date of birth is not today/future and satisfies the 18–130 age requirement.
+    /// </summary>
+    private static string? ValidateAdultDateOfBirth(string? rawDob)
+    {
+        if (string.IsNullOrWhiteSpace(rawDob)) return null;
+        if (!DateTime.TryParse(rawDob.Trim(), out var parsed))
+        {
+            return "Ngày sinh không hợp lệ.";
+        }
+        var dobDate = parsed.Date;
+        var today = DateTime.UtcNow.Date;
+        if (dobDate >= today)
+        {
+            return "Ngày sinh không được ở ngày hiện tại hoặc tương lai.";
+        }
+        if (dobDate > today.AddYears(-18))
+        {
+            return "Chủ tài khoản / nhân sự phải đủ từ 18 tuổi trở lên tính đến hiện tại.";
+        }
+        if (dobDate.Year < 1900 || dobDate < today.AddYears(-130))
+        {
+            return "Ngày sinh không hợp lệ (tuổi tối đa 130 năm).";
+        }
+        return null;
     }
 
     private IMongoCollection<BsonDocument> AccountsCollection =>
@@ -191,13 +221,26 @@ public class UsersController : ControllerBase
             return BadRequest(new { success = false, message = "RoleId phải từ 1 đến 6." });
         }
 
+        var dobError = ValidateAdultDateOfBirth(request.DateOfBirth);
+        if (dobError != null)
+        {
+            return BadRequest(new { success = false, message = dobError });
+        }
+
+        var fb = Builders<BsonDocument>.Filter;
+        var dupOr = new List<FilterDefinition<BsonDocument>>
+        {
+            fb.Eq("username", request.Username.Trim()),
+            fb.Eq("Username", request.Username.Trim())
+        };
+        if (!string.IsNullOrWhiteSpace(request.Email))
+        {
+            dupOr.Add(fb.Eq("email", request.Email.Trim()));
+            dupOr.Add(fb.Eq("Email", request.Email.Trim()));
+        }
+
         var existing = await AccountsCollection.Find(
-            Builders<BsonDocument>.Filter.Or(
-                Builders<BsonDocument>.Filter.Eq("username", request.Username.Trim()),
-                Builders<BsonDocument>.Filter.Eq("Username", request.Username.Trim()),
-                Builders<BsonDocument>.Filter.Eq("email", request.Email?.Trim() ?? ""),
-                Builders<BsonDocument>.Filter.Eq("Email", request.Email?.Trim() ?? "")
-            )
+            fb.And(fb.Ne("isDeleted", true), fb.Or(dupOr))
         ).FirstOrDefaultAsync(ct);
 
         if (existing != null)
@@ -278,6 +321,10 @@ public class UsersController : ControllerBase
             return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "Chỉ Admin được đổi vai trò hoặc trạng thái tài khoản." });
         if (request.RoleId != 0 && RoleNames.FromRoleId(request.RoleId) is null)
             return BadRequest(new { success = false, message = "RoleId phải từ 1 đến 6." });
+
+        var dobUpdateError = ValidateAdultDateOfBirth(request.DateOfBirth);
+        if (dobUpdateError != null)
+            return BadRequest(new { success = false, message = dobUpdateError });
         FilterDefinition<BsonDocument> filter = ObjectId.TryParse(id, out var objId)
             ? Builders<BsonDocument>.Filter.Eq("_id", objId)
             : Builders<BsonDocument>.Filter.Eq("_id", id);
@@ -426,16 +473,62 @@ public class UsersController : ControllerBase
             return BadRequest(new { success = false, message = "Không thể xóa tài khoản Quản trị viên hoạt động duy nhất của hệ thống." });
         }
 
+        var oldEmail = GetStringSafe(existingDoc, "email", "Email");
+        var oldUsername = GetStringSafe(existingDoc, "username", "Username");
+        var archivedUsername = string.IsNullOrWhiteSpace(oldUsername)
+            ? $"deleted_{id}"
+            : $"{oldUsername}.deleted.{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
+
         var update = Builders<BsonDocument>.Update
             .Set("isDeleted", true)
             .Set("isActive", false)
             .Set("Status", 0)
-            .Set("status", 0);
+            .Set("status", 0)
+            .Set("Username", archivedUsername)
+            .Set("username", archivedUsername)
+            .Set("Email", "")
+            .Set("email", "")
+            .Set("PhoneNumber", "")
+            .Set("phoneNumber", "")
+            .Set("identityCardNumber", "")
+            .Set("IdentityCardNumber", "");
 
         var result = await AccountsCollection.UpdateOneAsync(filter, update, cancellationToken: ct);
         if (result.MatchedCount == 0)
         {
             return NotFound(new { success = false, message = "Account not found." });
+        }
+
+        try
+        {
+            var patientsCol = _database.GetCollection<BsonDocument>("patients");
+            var patFilters = new List<FilterDefinition<BsonDocument>>
+            {
+                Builders<BsonDocument>.Filter.Eq("AccountId", id),
+                Builders<BsonDocument>.Filter.Eq("userId", id)
+            };
+            if (ObjectId.TryParse(id, out var patOid))
+            {
+                patFilters.Add(Builders<BsonDocument>.Filter.Eq("AccountId", patOid));
+            }
+            await patientsCol.UpdateManyAsync(
+                Builders<BsonDocument>.Filter.Or(patFilters),
+                Builders<BsonDocument>.Update
+                    .Set("AccountId", BsonNull.Value)
+                    .Set("isGuest", true),
+                cancellationToken: ct);
+        }
+        catch
+        {
+        }
+
+        BMS.Infrastructure.Repositories.UserRepository.PurgeFromMemory(id, oldEmail, oldUsername);
+        if (_bmsDbContext != null)
+        {
+            _bmsDbContext.Users.RemoveAll(u =>
+                string.Equals(u.Id, id, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrWhiteSpace(oldEmail) && string.Equals(u.Email, oldEmail, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(oldUsername) && string.Equals(u.Username, oldUsername, StringComparison.OrdinalIgnoreCase)));
         }
 
         return Ok(new { success = true, message = "Account deleted successfully." });

@@ -99,10 +99,11 @@ public class AuthService : IAuthService
         if (user == null)
         {
             user = _context.Users.FirstOrDefault(u =>
-                u.Username.Equals(login, StringComparison.OrdinalIgnoreCase) ||
-                u.Email.Equals(login, StringComparison.OrdinalIgnoreCase) ||
-                (u.PhoneNumber != null && u.PhoneNumber.Equals(login, StringComparison.OrdinalIgnoreCase)) ||
-                (u.IdentityCardNumber != null && u.IdentityCardNumber.Equals(login, StringComparison.OrdinalIgnoreCase)));
+                !u.IsDeleted &&
+                (u.Username.Equals(login, StringComparison.OrdinalIgnoreCase) ||
+                 u.Email.Equals(login, StringComparison.OrdinalIgnoreCase) ||
+                 (u.PhoneNumber != null && u.PhoneNumber.Equals(login, StringComparison.OrdinalIgnoreCase)) ||
+                 (u.IdentityCardNumber != null && u.IdentityCardNumber.Equals(login, StringComparison.OrdinalIgnoreCase))));
         }
 
         if (user is null)
@@ -342,7 +343,7 @@ public class AuthService : IAuthService
             if (user != null) fromMongo = true;
         }
 
-        user ??= _context.Users.FirstOrDefault(u => u.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
+        user ??= _context.Users.FirstOrDefault(u => !u.IsDeleted && u.Email.Equals(email, StringComparison.OrdinalIgnoreCase));
         bool isNewGoogleUser = (user == null);
 
         if (user != null)
@@ -745,6 +746,18 @@ public class AuthService : IAuthService
     private static bool IsAccountRegistered(User? u) =>
         u != null && !u.IsDeleted && (u.EmailConfirmed || string.IsNullOrEmpty(u.VerificationOtp));
 
+    private async Task<bool> IsActiveAccountIdAsync(string? accountId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(accountId)) return false;
+        User? linked = null;
+        if (_userRepository != null)
+        {
+            linked = await _userRepository.FindByIdAsync(accountId, ct);
+        }
+        linked ??= _context.Users.FirstOrDefault(u => !u.IsDeleted && u.Id == accountId);
+        return IsAccountRegistered(linked);
+    }
+
     private static string MaskNameForHint(string? fullName)
     {
         if (string.IsNullOrWhiteSpace(fullName)) return "Khách vãng lai";
@@ -816,7 +829,7 @@ public class AuthService : IAuthService
                 var existingPat = await _patientRepository.FindByIdentityNumberAsync(cccdTrimmed, ct);
                 if (existingPat != null)
                 {
-                    if (!string.IsNullOrWhiteSpace(existingPat.AccountId))
+                    if (!string.IsNullOrWhiteSpace(existingPat.AccountId) && await IsActiveAccountIdAsync(existingPat.AccountId, ct))
                     {
                         result.IdentityCardTaken = true;
                         result.IdentityCardMessage = "Số CCCD này đã liên kết với một tài khoản bệnh nhân khác trong hệ thống.";
@@ -864,6 +877,42 @@ public class AuthService : IAuthService
 
     public async Task<AuthResponseDto> RegisterAsync(RegisterRequestDto dto)
     {
+        if (dto.DateOfBirth.HasValue)
+        {
+            var dobDate = dto.DateOfBirth.Value.Date;
+            var todayDate = _clock.GetUtcNow().UtcDateTime.Date;
+            if (dobDate >= todayDate)
+            {
+                return new AuthResponseDto
+                {
+                    Success = false,
+                    ErrorCode = "INVALID_DOB",
+                    Field = "dateOfBirth",
+                    Message = "Ngày sinh không được ở ngày hiện tại hoặc tương lai."
+                };
+            }
+            if (dobDate > todayDate.AddYears(-18))
+            {
+                return new AuthResponseDto
+                {
+                    Success = false,
+                    ErrorCode = "UNDERAGE_DOB",
+                    Field = "dateOfBirth",
+                    Message = "Người đăng ký tài khoản phải đủ từ 18 tuổi trở lên tính đến hiện tại."
+                };
+            }
+            if (dobDate.Year < 1900 || dobDate < todayDate.AddYears(-130))
+            {
+                return new AuthResponseDto
+                {
+                    Success = false,
+                    ErrorCode = "INVALID_DOB",
+                    Field = "dateOfBirth",
+                    Message = "Ngày sinh không hợp lệ (tuổi tối đa 130 năm)."
+                };
+            }
+        }
+
         var emailTrimmed = dto.Email.Trim().ToLowerInvariant();
         var usernameTrimmed = !string.IsNullOrWhiteSpace(dto.Username)
             ? dto.Username.Trim()
@@ -959,7 +1008,11 @@ public class AuthService : IAuthService
                 var existingPatient = await _patientRepository.FindByIdentityNumberAsync(cccdTrimmed);
                 if (existingPatient != null)
                 {
-                    if (!string.IsNullOrWhiteSpace(existingPatient.AccountId) && existingPatient.AccountId != currentPendingUserId)
+                    bool hasActiveLinkedOwner = !string.IsNullOrWhiteSpace(existingPatient.AccountId)
+                        && existingPatient.AccountId != currentPendingUserId
+                        && await IsActiveAccountIdAsync(existingPatient.AccountId);
+
+                    if (hasActiveLinkedOwner)
                     {
                         return new AuthResponseDto
                         {
@@ -970,7 +1023,7 @@ public class AuthService : IAuthService
                         };
                     }
 
-                    if (string.IsNullOrWhiteSpace(existingPatient.AccountId))
+                    if (string.IsNullOrWhiteSpace(existingPatient.AccountId) || !hasActiveLinkedOwner)
                     {
                         var nameMatches = !string.IsNullOrWhiteSpace(existingPatient.FullName)
                             && string.Equals(existingPatient.FullName.Trim(), dto.FullName.Trim(), StringComparison.OrdinalIgnoreCase);
@@ -2001,6 +2054,11 @@ public class AuthService : IAuthService
             {
                 if (existing.AccountId == user.Id)
                     return (true, false);
+
+                if (!string.IsNullOrWhiteSpace(existing.AccountId) && !await IsActiveAccountIdAsync(existing.AccountId, ct))
+                {
+                    existing.AccountId = null;
+                }
 
                 if (string.IsNullOrWhiteSpace(existing.AccountId))
                 {
