@@ -127,9 +127,14 @@ public sealed class CreateGuestProfileRequest : IValidatableObject
         if (DateOfBirth is { } dob)
         {
             var dobUtc = dob.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(dob, DateTimeKind.Utc) : dob.ToUniversalTime();
-            if (dobUtc > DateTime.UtcNow.AddMinutes(5))
+            var today = DateTime.UtcNow.Date;
+            if (dobUtc.Date >= today)
             {
-                yield return new ValidationResult("Ngày sinh không được ở tương lai.", [nameof(DateOfBirth)]);
+                yield return new ValidationResult("Ngày sinh không được ở ngày hiện tại hoặc tương lai.", [nameof(DateOfBirth)]);
+            }
+            else if (dobUtc.Date > today.AddYears(-18))
+            {
+                yield return new ValidationResult("Người đăng ký / bệnh nhân phải đủ từ 18 tuổi trở lên tính đến hiện tại.", [nameof(DateOfBirth)]);
             }
             else if (dobUtc < DateTime.UtcNow.AddYears(-130) || dobUtc.Year < 1900)
             {
@@ -249,7 +254,7 @@ public sealed class PatientInformationDto
 /// <summary>
 /// Request payload for updating the patient's clinical medical profile according to laboratory standards.
 /// </summary>
-public sealed class UpdatePatientProfileRequest
+public sealed class UpdatePatientProfileRequest : IValidatableObject
 {
     [Required(ErrorMessage = "Họ và tên bệnh nhân là bắt buộc.")]
     [StringLength(150, MinimumLength = 2, ErrorMessage = "Họ và tên phải từ 2 đến 150 ký tự.")]
@@ -292,4 +297,25 @@ public sealed class UpdatePatientProfileRequest
     public string EmergencyContactPhone { get; set; } = string.Empty;
 
     public string? EmergencyContactRelationship { get; set; }
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (DateOfBirth is { } dob)
+        {
+            var dobDate = (dob.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(dob, DateTimeKind.Utc) : dob.ToUniversalTime()).Date;
+            var today = DateTime.UtcNow.Date;
+            if (dobDate >= today)
+            {
+                yield return new ValidationResult("Ngày sinh không được ở ngày hiện tại hoặc tương lai.", [nameof(DateOfBirth)]);
+            }
+            else if (dobDate > today.AddYears(-18))
+            {
+                yield return new ValidationResult("Chủ tài khoản bệnh nhân phải đủ từ 18 tuổi trở lên tính đến hiện tại.", [nameof(DateOfBirth)]);
+            }
+            else if (dobDate < today.AddYears(-130) || dobDate.Year < 1900)
+            {
+                yield return new ValidationResult("Ngày sinh không hợp lệ (tuổi tối đa 130 năm).", [nameof(DateOfBirth)]);
+            }
+        }
+    }
 }

@@ -57,10 +57,16 @@ public class RegisterWalkInRequest : IValidatableObject
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
         var today = DateTime.UtcNow.Date;
-        if (DateOfBirth.Date > today)
+        if (DateOfBirth.Date >= today)
         {
             yield return new ValidationResult(
-                "Ngày sinh của bệnh nhân không được vượt quá thời điểm hiện tại.",
+                "Ngày sinh của bệnh nhân không được ở tương lai hoặc vượt quá thời điểm hiện tại.",
+                [nameof(DateOfBirth)]);
+        }
+        else if (DateOfBirth.Date > today.AddYears(-18))
+        {
+            yield return new ValidationResult(
+                "Người đăng ký phải đủ từ 18 tuổi trở lên tính đến hiện tại.",
                 [nameof(DateOfBirth)]);
         }
         else if (DateOfBirth.Year < 1900)

@@ -59,6 +59,28 @@ public sealed class UserRepository : IUserRepository
     private static readonly ConcurrentDictionary<string, User>
         _memoryUsers = new();
 
+    /// <summary>
+    /// Removes a deleted account from the in-memory fallback cache by ID, email, or username.
+    /// </summary>
+    public static void PurgeFromMemory(string? id, string? email = null, string? username = null)
+    {
+        if (!string.IsNullOrWhiteSpace(id))
+        {
+            _memoryUsers.TryRemove(id.Trim(), out _);
+        }
+
+        foreach (var kv in _memoryUsers.ToArray())
+        {
+            var u = kv.Value;
+            if ((!string.IsNullOrWhiteSpace(id) && string.Equals(u.Id, id.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(email) && string.Equals(u.Email, email.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(username) && string.Equals(u.Username, username.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                _memoryUsers.TryRemove(kv.Key, out _);
+            }
+        }
+    }
+
     public UserRepository(
         MongoDbContext context,
         ILogger<UserRepository> logger)
