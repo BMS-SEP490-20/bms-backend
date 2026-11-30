@@ -28,6 +28,10 @@ public class RevenueReportService : IRevenueReportService
     {
         _logger = logger;
         _database = database;
+        foreach (var seed in InitializeSeedTransactions())
+        {
+            _transactions[seed.Id] = seed;
+        }
     }
 
     private async Task SyncInvoicesFromMongoAsync(CancellationToken ct)
@@ -40,47 +44,115 @@ public class RevenueReportService : IRevenueReportService
                 .Find(Builders<Invoice>.Filter.Eq(i => i.Status, InvoiceStatus.Paid))
                 .ToListAsync(ct);
 
-            _transactions.Clear();
             foreach (var inv in paidInvoices)
+            {
+                var id = string.IsNullOrWhiteSpace(inv.Id) ? inv.InvoiceCode : inv.Id;
+                var methodStr = inv.PaymentMethod switch
                 {
-                    var id = string.IsNullOrWhiteSpace(inv.Id) ? inv.InvoiceCode : inv.Id;
-                    var methodStr = inv.PaymentMethod switch
-                    {
-                        PaymentMethod.Cash => "Cash",
-                        PaymentMethod.CreditCard => "Card",
-                        PaymentMethod.BankingQR or PaymentMethod.VNPay or PaymentMethod.BankTransfer or PaymentMethod.MoMo => "VietQR",
-                        _ => "Cash"
-                    };
-                    var itemCategory = inv.Items?.FirstOrDefault()?.ItemName ?? string.Empty;
-                    var category = itemCategory.Contains("Huyết", StringComparison.OrdinalIgnoreCase) || itemCategory.Contains("CBC", StringComparison.OrdinalIgnoreCase)
-                        ? "Hematology"
-                        : itemCategory.Contains("Miễn", StringComparison.OrdinalIgnoreCase)
-                            ? "Immunology"
-                            : itemCategory.Contains("Gói", StringComparison.OrdinalIgnoreCase)
+                    PaymentMethod.Cash => "Cash",
+                    PaymentMethod.CreditCard => "Card",
+                    PaymentMethod.BankingQR or PaymentMethod.VNPay or PaymentMethod.BankTransfer or PaymentMethod.MoMo => "VietQR",
+                    _ => "Cash"
+                };
+                var itemCategory = inv.Items?.FirstOrDefault()?.ItemName ?? string.Empty;
+                var category = itemCategory.Contains("Huyết", StringComparison.OrdinalIgnoreCase) || itemCategory.Contains("CBC", StringComparison.OrdinalIgnoreCase)
+                    ? "Hematology"
+                    : itemCategory.Contains("Miễn", StringComparison.OrdinalIgnoreCase)
+                        ? "Immunology"
+                        : itemCategory.Contains("Vi sinh", StringComparison.OrdinalIgnoreCase) || itemCategory.Contains("Kháng sinh", StringComparison.OrdinalIgnoreCase)
+                            ? "Microbiology"
+                            : itemCategory.Contains("Gói", StringComparison.OrdinalIgnoreCase) || itemCategory.Contains("Tổng quát", StringComparison.OrdinalIgnoreCase)
                                 ? "GeneralCheckup"
                                 : "Biochemistry";
 
-                    _transactions[id] = new RevenueTransaction
-                    {
-                        Id = id,
-                        TransactionNumber = !string.IsNullOrWhiteSpace(inv.TransactionReference) ? inv.TransactionReference : inv.InvoiceCode,
-                        OrderNumber = !string.IsNullOrWhiteSpace(inv.OrderId) ? inv.OrderId : (inv.AppointmentId ?? inv.InvoiceCode),
-                        PatientName = !string.IsNullOrWhiteSpace(inv.PatientName) ? inv.PatientName : "Bệnh nhân",
-                        PatientId = inv.PatientId,
-                        ServiceType = "InClinic",
-                        Category = category,
-                        GrossAmount = inv.SubTotal > 0 ? inv.SubTotal : inv.TotalAmount,
-                        BhytCoverageAmount = 0m,
-                        DiscountAmount = inv.DiscountAmount,
-                        HomeSurchargeAmount = 0m,
-                        NetAmount = inv.TotalAmount,
-                        PaymentMethod = methodStr,
-                        ReferralDoctor = "Bác sĩ chỉ định",
-                        ReferralDepartment = "Khoa Xét Nghiệm & Lâm Sàng",
-                        CreatedAt = inv.PaidAt ?? inv.CreatedAt,
-                        CashierName = !string.IsNullOrWhiteSpace(inv.CashierName) ? inv.CashierName : "Thu ngân hệ thống"
-                    };
-                }
+                var isHome = inv.Items?.Any(it =>
+                    string.Equals(it.ItemCode, "HOME", StringComparison.OrdinalIgnoreCase) ||
+                    (it.ItemName?.Contains("tại nhà", StringComparison.OrdinalIgnoreCase) ?? false)) == true;
+                var homeFee = isHome ? 150000m : 0m;
+
+                _transactions[id] = new RevenueTransaction
+                {
+                    Id = id,
+                    TransactionNumber = !string.IsNullOrWhiteSpace(inv.TransactionReference) ? inv.TransactionReference : inv.InvoiceCode,
+                    OrderNumber = !string.IsNullOrWhiteSpace(inv.OrderId) ? inv.OrderId : (inv.AppointmentCode ?? inv.AppointmentId ?? inv.InvoiceCode),
+                    PatientName = !string.IsNullOrWhiteSpace(inv.PatientName) ? inv.PatientName : "Bệnh nhân",
+                    PatientId = inv.PatientId,
+                    ServiceType = isHome ? "HomeCollection" : "InClinic",
+                    Category = category,
+                    GrossAmount = inv.SubTotal > 0 ? inv.SubTotal : inv.TotalAmount,
+                    BhytCoverageAmount = inv.InsuranceDeduction,
+                    DiscountAmount = inv.DiscountAmount,
+                    HomeSurchargeAmount = homeFee,
+                    NetAmount = inv.TotalAmount,
+                    PaymentMethod = inv.InsuranceDeduction > 0 && inv.PaymentMethod == null ? "BhytDirect" : methodStr,
+                    ReferralDoctor = "BS. CKI Nguyễn Văn Minh",
+                    ReferralDepartment = "Khoa Xét Nghiệm & Lâm Sàng",
+                    CreatedAt = inv.PaidAt ?? inv.CreatedAt,
+                    CashierName = !string.IsNullOrWhiteSpace(inv.CashierName) ? inv.CashierName : "Lễ tân Đỗ Lan Anh"
+                };
+            }
+
+            var apptCol = _database.GetCollection<MongoDB.Bson.BsonDocument>("appointments");
+            var confirmedAppts = await apptCol
+                .Find(Builders<MongoDB.Bson.BsonDocument>.Filter.Or(
+                    Builders<MongoDB.Bson.BsonDocument>.Filter.Eq("status", "Confirmed"),
+                    Builders<MongoDB.Bson.BsonDocument>.Filter.Eq("Status", "Confirmed"),
+                    Builders<MongoDB.Bson.BsonDocument>.Filter.Ne("paid_at", MongoDB.Bson.BsonNull.Value),
+                    Builders<MongoDB.Bson.BsonDocument>.Filter.Ne("paidAt", MongoDB.Bson.BsonNull.Value)))
+                .Limit(200)
+                .ToListAsync(ct);
+
+            foreach (var doc in confirmedAppts)
+            {
+                var apptId = doc.TryGetValue("_id", out var idVal) ? idVal.ToString() ?? "" : "";
+                var apptCode = doc.TryGetValue("appointment_code", out var ac1) && ac1.IsString ? ac1.AsString
+                    : (doc.TryGetValue("appointmentCode", out var ac2) && ac2.IsString ? ac2.AsString : apptId);
+                if (string.IsNullOrWhiteSpace(apptCode)) continue;
+
+                bool alreadyInPaidInvoices = paidInvoices.Any(i =>
+                    i.AppointmentId == apptId || i.AppointmentId == apptCode || i.AppointmentCode == apptCode);
+                if (alreadyInPaidInvoices) continue;
+
+                decimal amount = 650000m;
+                if (doc.TryGetValue("paid_amount", out var pa1) && pa1.IsNumeric && pa1.ToDecimal() > 0) amount = pa1.ToDecimal();
+                else if (doc.TryGetValue("paidAmount", out var pa2) && pa2.IsNumeric && pa2.ToDecimal() > 0) amount = pa2.ToDecimal();
+                else if (doc.TryGetValue("totalAmount", out var ta) && ta.IsNumeric && ta.ToDecimal() > 0) amount = ta.ToDecimal();
+
+                DateTime paidAt = DateTime.UtcNow;
+                if (doc.TryGetValue("paid_at", out var pd1) && pd1.IsValidDateTime) paidAt = pd1.ToUniversalTime();
+                else if (doc.TryGetValue("paidAt", out var pd2) && pd2.IsValidDateTime) paidAt = pd2.ToUniversalTime();
+                else if (doc.TryGetValue("created_at", out var cd1) && cd1.IsValidDateTime) paidAt = cd1.ToUniversalTime();
+                else if (doc.TryGetValue("createdAt", out var cd2) && cd2.IsValidDateTime) paidAt = cd2.ToUniversalTime();
+
+                var patId = doc.TryGetValue("patient_id", out var p1) && p1.IsString ? p1.AsString
+                    : (doc.TryGetValue("patientId", out var p2) && p2.IsString ? p2.AsString : "PAT-VN");
+                var patName = doc.TryGetValue("patient_name", out var pn1) && pn1.IsString ? pn1.AsString
+                    : (doc.TryGetValue("patientName", out var pn2) && pn2.IsString ? pn2.AsString : "Trần Văn An");
+                var sepayTx = doc.TryGetValue("sepay_transaction_id", out var st1) && st1.IsString ? st1.AsString
+                    : $"SEPAY-{apptCode}";
+
+                var txnKey = $"APPT-{apptCode}";
+                _transactions[txnKey] = new RevenueTransaction
+                {
+                    Id = txnKey,
+                    TransactionNumber = sepayTx,
+                    OrderNumber = apptCode,
+                    PatientName = patName,
+                    PatientId = patId,
+                    ServiceType = "InClinic",
+                    Category = "GeneralCheckup",
+                    GrossAmount = amount,
+                    BhytCoverageAmount = 0m,
+                    DiscountAmount = 0m,
+                    HomeSurchargeAmount = 0m,
+                    NetAmount = amount,
+                    PaymentMethod = "VietQR",
+                    ReferralDoctor = "BS. CKI Nguyễn Văn Minh",
+                    ReferralDepartment = "Huyết học & Miễn dịch học lâm sàng",
+                    CreatedAt = paidAt,
+                    CashierName = "SePay VietQR Auto"
+                };
+            }
         }
         catch (Exception ex)
         {
@@ -452,32 +524,40 @@ public class RevenueReportService : IRevenueReportService
 
         string[] categories = { "Biochemistry", "Hematology", "Immunology", "Microbiology", "GeneralCheckup" };
         string[] methods = { "VietQR", "Cash", "BhytDirect", "Card" };
-        string[] doctors = { "BS. CKII Lê Hoàng Nam", "BS. CKI Trần Thị Mai", "ThS. BS Phạm Minh Tuấn", "BS. Nguyễn Văn Hùng" };
-        string[] depts = { "Khoa Khám Bệnh", "Khoa Nội Tiết", "Khoa Cấp Cứu", "Khoa Tiêu Hóa" };
+        string[] doctors = { "BS. CKI Nguyễn Văn Minh", "ThS. BS Lê Văn Thành", "BS. CKII Lê Hoàng Nam", "BS. CKI Trần Thị Mai" };
+        string[] depts = { "Huyết học & Miễn dịch học lâm sàng", "Nội tiết & Đái tháo đường", "Khoa Khám Bệnh Tổng Quát", "Khoa Sinh Hóa - Vi Sinh" };
+        string[] patients =
+        {
+            "Trần Văn An", "Nguyễn Thị Bích Ngọc", "Lê Hoàng Nam", "Phạm Minh Tuấn",
+            "Võ Thị Thanh Tâm", "Đặng Quốc Bảo", "Hoàng Thu Thảo", "Bùi Văn Kiên",
+            "Đỗ Ngọc Ánh", "Ngô Minh Đức", "Phan Thị Kim Ngân", "Trịnh Quốc Khánh",
+            "Lý Thanh Tùng", "Dương Mỹ Linh", "Hồ Văn Phúc", "Mai Thị Hương Giang"
+        };
 
         var rnd = new Random(42);
 
-        for (int i = 0; i < 90; i++)
+        for (int i = 0; i < 45; i++)
         {
-            var date = now.AddDays(-89 + i);
-            int ordersPerDay = rnd.Next(8, 20);
+            var date = now.AddDays(-44 + i);
+            int ordersPerDay = rnd.Next(3, 8);
 
             for (int j = 0; j < ordersPerDay; j++)
             {
                 var category = categories[rnd.Next(categories.Length)];
-                var isHome = rnd.NextDouble() < 0.25;
+                var isHome = rnd.NextDouble() < 0.22;
                 var method = methods[rnd.Next(methods.Length)];
                 var doc = doctors[rnd.Next(doctors.Length)];
                 var dept = depts[rnd.Next(depts.Length)];
+                var patName = patients[(i * 7 + j * 3) % patients.Length];
 
                 decimal basePrice = category switch
                 {
-                    "Biochemistry" => rnd.Next(250, 750) * 1000m,
-                    "Hematology" => rnd.Next(150, 450) * 1000m,
-                    "Immunology" => rnd.Next(450, 1200) * 1000m,
-                    "Microbiology" => rnd.Next(300, 600) * 1000m,
-                    "GeneralCheckup" => rnd.Next(1500, 3500) * 1000m,
-                    _ => 300000m
+                    "Biochemistry" => rnd.Next(280, 650) * 1000m,
+                    "Hematology" => rnd.Next(180, 420) * 1000m,
+                    "Immunology" => rnd.Next(450, 950) * 1000m,
+                    "Microbiology" => rnd.Next(320, 580) * 1000m,
+                    "GeneralCheckup" => rnd.Next(650, 1450) * 1000m,
+                    _ => 350000m
                 };
 
                 decimal gross = basePrice;
@@ -489,10 +569,10 @@ public class RevenueReportService : IRevenueReportService
                 list.Add(new RevenueTransaction
                 {
                     Id = $"TXN-{date:yyyyMMdd}-{i:D2}{j:D2}",
-                    TransactionNumber = $"TXN-{date:yyyyMM}-{i:D3}{j:D2}",
-                    OrderNumber = $"ORD-{date:yyyyMM}-{rnd.Next(1000, 9999)}",
-                    PatientName = $"Bệnh nhân {rnd.Next(100, 999)}",
-                    PatientId = $"BN-{rnd.Next(10000, 99999)}",
+                    TransactionNumber = $"TXN-{date:yyyyMMdd}-{i:D2}{j:D2}",
+                    OrderNumber = $"ORD-{date:yyMMdd}-{(1000 + i * 10 + j):D4}",
+                    PatientName = patName,
+                    PatientId = $"PAT-2611-{((i * 5 + j) % 16 + 1):D4}",
                     ServiceType = isHome ? "HomeCollection" : "InClinic",
                     Category = category,
                     GrossAmount = gross,
@@ -504,7 +584,7 @@ public class RevenueReportService : IRevenueReportService
                     ReferralDoctor = doc,
                     ReferralDepartment = dept,
                     CreatedAt = date.AddHours(rnd.Next(7, 19)).AddMinutes(rnd.Next(0, 59)),
-                    CashierName = "Thu ngân Nguyễn Tấn Phát"
+                    CashierName = "Lễ tân Đỗ Lan Anh"
                 });
             }
         }

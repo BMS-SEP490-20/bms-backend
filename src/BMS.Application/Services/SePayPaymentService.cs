@@ -164,9 +164,10 @@ public sealed class SePayPaymentService(
             return;
         }
 
+        var txRef = payload.Id.ToString(CultureInfo.InvariantCulture);
         var confirmed = await appointments.TryConfirmPaymentAsync(
             appointment.Id,
-            payload.Id.ToString(CultureInfo.InvariantCulture),
+            txRef,
             payload.TransferAmount,
             ct);
         if (confirmed)
@@ -174,6 +175,32 @@ public sealed class SePayPaymentService(
             logger.LogInformation(
                 "Appointment {Code} confirmed from SePay transaction {TransactionId}.",
                 appointment.AppointmentCode, payload.Id);
+            try
+            {
+                var invoiceList = await invoices.GetInvoicesAsync(appointment.PatientId, null, null, null, 1, 50, ct);
+                var linkedInvoice = invoiceList.FirstOrDefault(i =>
+                    i.AppointmentId == appointment.Id ||
+                    i.AppointmentId == appointment.AppointmentCode ||
+                    i.AppointmentCode == appointment.AppointmentCode);
+                if (linkedInvoice != null)
+                {
+                    linkedInvoice.Status = InvoiceStatus.Paid;
+                    linkedInvoice.PaidAt = DateTime.UtcNow;
+                    linkedInvoice.PaymentMethod = PaymentMethod.BankingQR;
+                    linkedInvoice.TransactionReference = txRef;
+                    if (payload.TransferAmount > 0)
+                    {
+                        linkedInvoice.TotalAmount = payload.TransferAmount;
+                        if (linkedInvoice.SubTotal <= 0) linkedInvoice.SubTotal = payload.TransferAmount;
+                    }
+                    linkedInvoice.ReceiptNumber ??= $"REC-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpper()}";
+                    await invoices.UpdateAsync(linkedInvoice, ct);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to update linked invoice on SePay webhook for appointment {AppointmentId}", appointment.Id);
+            }
         }
     }
 
