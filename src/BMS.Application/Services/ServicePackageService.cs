@@ -5,6 +5,8 @@ using BMS.Core.Entities;
 using BMS.Core.Exceptions;
 using BMS.Core.Interfaces;
 using Microsoft.Extensions.Logging;
+using MongoDB.Bson;
+using MongoDB.Driver;
 
 namespace BMS.Application.Services;
 
@@ -23,6 +25,7 @@ public sealed class ServicePackageService : IServicePackageService
     private readonly ILogger<ServicePackageService> _logger;
     private readonly IAuditLogRepository? _auditLogs;
     private readonly BMS.Core.Interfaces.ITestCriterionRepository? _testCriteria;
+    private readonly IMongoDatabase? _db;
 
     private static readonly HashSet<string> SortFields = new(StringComparer.OrdinalIgnoreCase)
         { "name", "code", "price", "createdAt" };
@@ -32,13 +35,15 @@ public sealed class ServicePackageService : IServicePackageService
         TimeProvider clock,
         ILogger<ServicePackageService> logger,
         IAuditLogRepository? auditLogs = null,
-        BMS.Core.Interfaces.ITestCriterionRepository? testCriteria = null)
+        BMS.Core.Interfaces.ITestCriterionRepository? testCriteria = null,
+        IMongoDatabase? db = null)
     {
         _packages = packages;
         _clock = clock;
         _logger = logger;
         _auditLogs = auditLogs;
         _testCriteria = testCriteria;
+        _db = db;
     }
 
     public Task<PagedResult<ServicePackageDto>> ListAsync(
@@ -76,6 +81,7 @@ public sealed class ServicePackageService : IServicePackageService
         Apply(entity, request);
 
         await _packages.InsertAsync(entity, ct);
+        await SyncToTestPackagesAsync(entity, isDeleted: false, ct);
         _logger.LogInformation("Service package created: {Id} ({Code}) by {UserId}", entity.Id, entity.Code, userId);
 
         if (_auditLogs != null)
@@ -122,6 +128,7 @@ public sealed class ServicePackageService : IServicePackageService
         if (!await _packages.ReplaceAsync(entity, ct))
             throw new ServicePackageNotFoundException();
 
+        await SyncToTestPackagesAsync(entity, isDeleted: false, ct);
         _logger.LogInformation("Service package updated: {Id} by {UserId}", entity.Id, userId);
 
         if (_auditLogs != null)
@@ -172,6 +179,8 @@ public sealed class ServicePackageService : IServicePackageService
         var ok = await _packages.SoftDeleteAsync(existing.Id, now, userId, ct);
         if (!ok) throw new ServicePackageNotFoundException();
 
+        await SyncToTestPackagesAsync(existing, isDeleted: true, ct);
+
         _logger.LogInformation("Service package deleted: {Id} ({Code}) by {UserId}", existing.Id, existing.Code, userId);
 
         if (_auditLogs != null)
@@ -218,6 +227,49 @@ public sealed class ServicePackageService : IServicePackageService
                     throw new DomainValidationException("TEST_NOT_FOUND", $"Mã xét nghiệm '{test.Code}' không tồn tại trong hệ thống hoặc đã ngừng áp dụng.");
                 }
             }
+        }
+    }
+
+    private async Task SyncToTestPackagesAsync(ServicePackage entity, bool isDeleted, CancellationToken ct)
+    {
+        if (_db == null) return;
+        try
+        {
+            var col = _db.GetCollection<BsonDocument>("test_packages");
+            var filter = Builders<BsonDocument>.Filter.Eq("package_code", entity.Code);
+            if (isDeleted)
+            {
+                var delUpdate = Builders<BsonDocument>.Update.Set("is_active", false);
+                await col.UpdateOneAsync(filter, delUpdate, cancellationToken: ct);
+                return;
+            }
+
+            var existing = await col.Find(filter).FirstOrDefaultAsync(ct);
+            var pkgId = existing != null && existing.Contains("_id")
+                ? existing["_id"]
+                : new BsonString($"PKG-{entity.Code}");
+
+            var doc = new BsonDocument
+            {
+                { "_id", pkgId },
+                { "package_code", entity.Code },
+                { "package_name", entity.Name },
+                { "category", entity.Category ?? "Xét nghiệm" },
+                { "price", (double)entity.Price },
+                { "description", entity.Description ?? "" },
+                { "sample_tube", entity.SampleTube ?? "EDTA-Tím" },
+                { "sample_volume_ml", entity.SampleVolumeMl ?? 3.0 },
+                { "is_active", entity.IsActive },
+                { "fasting_rule", entity.PreparationNotes ?? "" },
+                { "target_audience", entity.TargetAudience ?? "" },
+                { "tat", entity.Tat ?? "60 – 90 phút" }
+            };
+
+            await col.ReplaceOneAsync(filter, doc, new ReplaceOptions { IsUpsert = true }, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to sync package {Code} to test_packages", entity.Code);
         }
     }
 

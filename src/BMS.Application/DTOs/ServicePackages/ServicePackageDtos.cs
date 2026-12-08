@@ -46,14 +46,14 @@ public abstract class ServicePackageWriteRequest : IValidatableObject
 
     public List<string> Highlights { get; init; } = new();
 
-    [Range(typeof(decimal), "0", "1000000000", ErrorMessage = "Giá không hợp lệ.")]
+    [Range(typeof(decimal), "0", "999999999999", ErrorMessage = "Số tiền phải là số dương.")]
     public decimal Price { get; init; }
 
-    [Range(typeof(decimal), "0", "1000000000", ErrorMessage = "Giá khuyến mãi không hợp lệ.")]
+    [Range(typeof(decimal), "0", "999999999999", ErrorMessage = "Số tiền phải là số dương.")]
     public decimal? DiscountPrice { get; init; }
 
     /// <summary>Giá vốn nội bộ (tùy chọn quản trị).</summary>
-    [Range(typeof(decimal), "0", "1000000000", ErrorMessage = "Giá vốn không hợp lệ.")]
+    [Range(typeof(decimal), "0", "999999999999", ErrorMessage = "Số tiền phải là số dương.")]
     public decimal? CostPrice { get; init; }
 
     /// <summary>Ghi chú nội bộ quản trị phòng xét nghiệm.</summary>
