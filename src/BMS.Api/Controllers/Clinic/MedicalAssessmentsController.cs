@@ -104,7 +104,7 @@ public class MedicalAssessmentsController : ControllerBase
     /// <summary>
     /// Searches and filters medical assessments with pagination.
     /// </summary>
-    [Authorize(Roles = RoleSets.DoctorManagerOrPatient)]
+    [Authorize(Roles = RoleSets.DoctorOrPatient)]
     [HttpGet]
     [ProducesResponseType(typeof(List<MedicalAssessmentDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> Query([FromQuery] MedicalAssessmentFilterDto filter, CancellationToken ct)
@@ -142,7 +142,7 @@ public class MedicalAssessmentsController : ControllerBase
     /// <summary>
     /// Gets details of a medical assessment by ID or Code.
     /// </summary>
-    [Authorize(Roles = RoleSets.DoctorManagerOrPatient)]
+    [Authorize(Roles = RoleSets.DoctorOrPatient)]
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(MedicalAssessmentDto), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
@@ -186,7 +186,7 @@ public class MedicalAssessmentsController : ControllerBase
     /// <summary>
     /// Gets all medical assessments for a specific patient.
     /// </summary>
-    [Authorize(Roles = RoleSets.DoctorManagerOrPatient)]
+    [Authorize(Roles = RoleSets.DoctorOrPatient)]
     [HttpGet("patient/{patientId}")]
     [ProducesResponseType(typeof(List<MedicalAssessmentDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetByPatient(string patientId, CancellationToken ct)
@@ -222,7 +222,7 @@ public class MedicalAssessmentsController : ControllerBase
     /// <summary>
     /// Retrieves active encounters or appointments of a patient for clinical association.
     /// </summary>
-    [Authorize(Roles = RoleSets.DoctorManagerOrPatient)]
+    [Authorize(Roles = RoleSets.DoctorOrPatient)]
     [HttpGet("patient/{patientId}/encounters")]
     [ProducesResponseType(typeof(List<PatientEncounterDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetEncounters(string patientId, CancellationToken ct)

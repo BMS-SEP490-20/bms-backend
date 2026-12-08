@@ -32,7 +32,7 @@ public class MedicalRecordsController : ControllerBase
     /// <summary>
     /// Gets all medical history records for a specific patient.
     /// </summary>
-    [Authorize(Roles = RoleSets.DoctorManagerOrPatient)]
+    [Authorize(Roles = RoleSets.DoctorOrPatient)]
     [HttpGet("patient/{patientId}")]
     [ProducesResponseType(typeof(List<MedicalRecordDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetByPatient(string patientId, CancellationToken ct)
@@ -52,7 +52,7 @@ public class MedicalRecordsController : ControllerBase
     /// <summary>
     /// Gets details of a specific medical record by ID or RecordCode.
     /// </summary>
-    [Authorize(Roles = RoleSets.DoctorManagerOrPatient)]
+    [Authorize(Roles = RoleSets.DoctorOrPatient)]
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(MedicalRecordDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
