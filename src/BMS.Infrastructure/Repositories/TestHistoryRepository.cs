@@ -88,6 +88,7 @@ public sealed class TestHistoryRepository : ITestHistoryRepository
             .Project(new BsonDocument
             {
                 { "_id", 0 }, { "status", 1 }, { "barcode", 1 },
+                { "test_order_id", 1 }, { "testOrderId", 1 },
                 { "packageId", 1 }, { "package_id", 1 }, { "packageCode", 1 },
                 { "test_package_name", 1 }, { "testPackageName", 1 }
             }).FirstOrDefaultAsync(ct);
@@ -122,8 +123,28 @@ public sealed class TestHistoryRepository : ITestHistoryRepository
             : sampleId;
         var resultCode = Text(d, "result_code", "resultCode");
         if (string.IsNullOrWhiteSpace(resultCode)) resultCode = Text(d, "testResultId");
+        var isAdditional = false;
+        string? orderNumber = null;
+        var testOrderRef = sample is not null ? Text(sample, "test_order_id", "testOrderId") : "";
+        if (string.IsNullOrWhiteSpace(testOrderRef))
+            testOrderRef = Text(d, "appointmentId", "appointment_id");
+        if (!string.IsNullOrWhiteSpace(testOrderRef))
+        {
+            var ordDoc = await _db.GetCollection<BsonDocument>("test_orders")
+                .Find(Builders<BsonDocument>.Filter.Or(
+                    Identity("_id", testOrderRef),
+                    Builders<BsonDocument>.Filter.Eq("order_number", testOrderRef)))
+                .Project(new BsonDocument { { "_id", 0 }, { "is_additional", 1 }, { "order_number", 1 } })
+                .FirstOrDefaultAsync(ct);
+            if (ordDoc is not null)
+            {
+                isAdditional = ordDoc.TryGetValue("is_additional", out var addVal) && addVal.IsBoolean && addVal.AsBoolean;
+                orderNumber = NullIfEmpty(Text(ordDoc, "order_number"));
+            }
+        }
         return new(Text(d, "_id"), resultCode, patientId, displaySampleId,
-            packageName, Date(d, "created_at", "createdAt"), approved ? Date(d, "approved_at", "approvedAt") : null, approved);
+            packageName, Date(d, "created_at", "createdAt"), approved ? Date(d, "approved_at", "approvedAt") : null, approved,
+            isAdditional, orderNumber);
     }
     public async Task<TestHistoryDetail?> GetAsync(string id, List<string>? scope, CancellationToken ct = default)
     {

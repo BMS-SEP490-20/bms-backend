@@ -80,6 +80,12 @@ public class CreateTestOrderRequestDto
 
     public bool SaveAsDraft { get; set; } = false;
 
+    public bool IsAdditional { get; set; } = false;
+
+    public string? ParentOrderId { get; set; }
+
+    public List<string>? AdditionalTestCodes { get; set; }
+
     [Required]
     [MinLength(1, ErrorMessage = "At least one test or test package must be selected.")]
     public List<CreateTestOrderItemDto> Items { get; set; } = new();
@@ -105,6 +111,12 @@ public class TestOrderResponseDto
     public List<string> Icd10Codes { get; set; } = new();
     /// <summary>True for STAT: sampling may start before payment (post-check).</summary>
     public bool PaymentDeferred { get; set; }
+    public DateTime? PaidAt { get; set; }
+    public bool IsAdditional { get; set; }
+    public string? ParentOrderId { get; set; }
+    public string? InvoiceId { get; set; }
+    public string? InvoiceCode { get; set; }
+    public TestOrderResponseDto? AdditionalOrder { get; set; }
     public string? SpecialInstructions { get; set; }
     public DateTime ScheduledDate { get; set; }
     public decimal TotalAmount { get; set; }

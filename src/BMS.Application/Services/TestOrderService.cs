@@ -31,7 +31,8 @@ public sealed partial class TestOrderService(
     TimeProvider clock,
     ILogger<TestOrderService> logger,
     IAppointmentRepository? appointments = null,
-    INotificationService? notifications = null) : ITestOrderService
+    INotificationService? notifications = null,
+    IInvoiceRepository? invoices = null) : ITestOrderService
 {
     /// <summary>ICD-10 format accepted (GAP C4; QĐ C7: format only, no WHO list lookup).</summary>
     [GeneratedRegex(@"^[A-Z][0-9]{2}(\.[0-9]{1,2})?$")]
@@ -107,50 +108,80 @@ public sealed partial class TestOrderService(
             .Where(c => c.Length > 0).Distinct().ToList();
         if (codes.Count == 0)
             throw new DomainValidationException("ORDER_ITEMS_REQUIRED", "Vui lòng chọn ít nhất một xét nghiệm.");
-        var catalog = (await packages.GetActiveByCodesAsync(codes, ct)).ToDictionary(p => p.Code, StringComparer.Ordinal);
-        var missing = codes.Where(c => !catalog.ContainsKey(c)).ToList();
+
+        var extraCodes = request.IsAdditional
+            ? new List<string>()
+            : (request.AdditionalTestCodes ?? [])
+                .Select(c => (c ?? string.Empty).Trim().ToUpperInvariant())
+                .Where(c => c.Length > 0 && !codes.Contains(c, StringComparer.Ordinal))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+        var allLookupCodes = codes.Concat(extraCodes).Distinct(StringComparer.Ordinal).ToList();
+        var catalog = (await packages.GetActiveByCodesAsync(allLookupCodes, ct)).ToDictionary(p => p.Code, StringComparer.Ordinal);
+        var missing = allLookupCodes.Where(c => !catalog.ContainsKey(c)).ToList();
         if (missing.Count > 0)
             throw new DomainValidationException("ORDER_TEST_NOT_IN_CATALOG",
                 $"Không tìm thấy xét nghiệm trong danh mục: {string.Join(", ", missing)}.");
 
-        var items = codes.Select(c =>
-        {
-            var pkg = catalog[c];
-            var tube = TubeRules.For(pkg.Code, pkg.Name, pkg.Category);
-            return new TestOrderItem
-            {
-                TestCode = pkg.Code,
-                TestName = pkg.Name,
-                Category = pkg.Category ?? string.Empty,
-                TubeType = tube.TubeType,
-                TubeColor = tube.Color,
-                VolumeMl = 0,
-                TurnaroundTime = string.Empty,
-                PreparationNotes = pkg.PreparationNotes ?? string.Empty,
-                Price = pkg.Price
-            };
-        }).ToList();
-
+        var items = BuildOrderItems(codes, catalog);
         var doctor = await users.GetByIdAsync(doctorUserId, ct);
         var now = clock.GetUtcNow().UtcDateTime;
         var localDate = ClinicTime.LocalDate(now);
         var seq = await sequences.NextAsync($"order:{localDate:yyyy-MM-dd}", ct);
         if (seq > MaxOrdersPerDay) throw new SequenceExhaustedException("ORD-");
 
+        Appointment? targetApt = null;
+        if (appointments != null)
+        {
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(request.AppointmentId))
+                {
+                    targetApt = await appointments.GetByIdAsync(request.AppointmentId.Trim(), ct)
+                             ?? await appointments.GetByCodeAsync(request.AppointmentId.Trim(), ct);
+                }
+                if (targetApt == null)
+                {
+                    var todayList = await appointments.GetTodayQueueAppointmentsAsync(null, doctorUserId, ct);
+                    targetApt = todayList.FirstOrDefault(a =>
+                        a.Status == AppointmentStatus.InProgress &&
+                        (string.Equals(a.PatientId, patient.Id, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(a.PatientId, patient.PatientCode, StringComparison.OrdinalIgnoreCase) ||
+                         (!string.IsNullOrWhiteSpace(patient.AccountId) && string.Equals(a.PatientId, patient.AccountId, StringComparison.OrdinalIgnoreCase))));
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Could not resolve appointment while creating test order");
+            }
+        }
+
         var isStat = priority == SamplePriority.Stat;
+        var isAdditionalOrder = request.IsAdditional;
+        var appointmentPrepaid = !isAdditionalOrder && targetApt != null &&
+            (targetApt.PaidAt != null || targetApt.Status is AppointmentStatus.Confirmed or AppointmentStatus.CheckedIn or AppointmentStatus.InProgress or AppointmentStatus.Completed);
+
+        var initialStatus = request.SaveAsDraft
+            ? TestOrderStatus.Draft
+            : (appointmentPrepaid ? TestOrderStatus.PaidPendingSample : TestOrderStatus.AwaitingPayment);
+
         var order = new TestOrder
         {
             OrderNumber = $"ORD-{localDate:yyyyMMdd}-{seq:D4}",
             PatientId = patient.Id,
-            AppointmentId = string.IsNullOrWhiteSpace(request.AppointmentId) ? null : request.AppointmentId.Trim(),
+            AppointmentId = string.IsNullOrWhiteSpace(request.AppointmentId) ? targetApt?.Id : request.AppointmentId.Trim(),
             PatientName = patient.FullName,
             PatientGender = patient.GenderString,
             PatientAge = AgeOn(patient.DateOfBirth, localDate),
             DoctorId = doctorUserId,
             DoctorName = doctor?.FullName ?? string.Empty,
             Priority = priority,
-            Status = request.SaveAsDraft ? TestOrderStatus.Draft : TestOrderStatus.AwaitingPayment,
-            PaymentDeferred = !request.SaveAsDraft && isStat,
+            Status = initialStatus,
+            PaymentDeferred = !request.SaveAsDraft && !appointmentPrepaid && isStat,
+            PaidAt = (!request.SaveAsDraft && appointmentPrepaid) ? (targetApt?.PaidAt ?? now) : null,
+            IsAdditional = isAdditionalOrder,
+            ParentOrderId = string.IsNullOrWhiteSpace(request.ParentOrderId) ? null : request.ParentOrderId.Trim(),
             Icd10Codes = icd,
             ClinicalIndication = request.ClinicalIndication.Trim(),
             SpecialInstructions = string.IsNullOrWhiteSpace(request.SpecialInstructions) ? null : request.SpecialInstructions.Trim(),
@@ -162,35 +193,29 @@ public sealed partial class TestOrderService(
             CreatedBy = doctorUserId,
             CreatedAt = now
         };
+
+        Invoice? primaryInvoice = null;
+        if (!request.SaveAsDraft && isAdditionalOrder)
+        {
+            primaryInvoice = await CreateSupplementaryInvoiceAsync(order, targetApt, patient, now, ct);
+            if (primaryInvoice != null) order.InvoiceId = primaryInvoice.Id;
+        }
+
         await orders.InsertAsync(order, ct);
+
+        TestOrder? additionalOrder = null;
+        Invoice? additionalInvoice = null;
 
         if (!request.SaveAsDraft)
         {
-            if (appointments != null)
+            if (!isAdditionalOrder && appointments != null && targetApt != null && targetApt.Status != AppointmentStatus.Completed)
             {
                 try
                 {
-                    Appointment? targetApt = null;
-                    if (!string.IsNullOrWhiteSpace(request.AppointmentId))
-                    {
-                        targetApt = await appointments.GetByIdAsync(request.AppointmentId.Trim(), ct)
-                                 ?? await appointments.GetByCodeAsync(request.AppointmentId.Trim(), ct);
-                    }
-                    if (targetApt == null)
-                    {
-                        var todayList = await appointments.GetTodayQueueAppointmentsAsync(null, doctorUserId, ct);
-                        targetApt = todayList.FirstOrDefault(a =>
-                            a.Status == AppointmentStatus.InProgress &&
-                            (string.Equals(a.PatientId, patient.Id, StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(a.PatientId, patient.PatientCode, StringComparison.OrdinalIgnoreCase)));
-                    }
-                    if (targetApt != null && targetApt.Status != AppointmentStatus.Completed)
-                    {
-                        targetApt.Status = AppointmentStatus.Completed;
-                        targetApt.ConsultationEndTime = now;
-                        targetApt.UpdatedAt = now;
-                        await appointments.UpdateAsync(targetApt, ct);
-                    }
+                    targetApt.Status = AppointmentStatus.Completed;
+                    targetApt.ConsultationEndTime = now;
+                    targetApt.UpdatedAt = now;
+                    await appointments.UpdateAsync(targetApt, ct);
                 }
                 catch (Exception ex)
                 {
@@ -198,7 +223,11 @@ public sealed partial class TestOrderService(
                 }
             }
 
-            if (notifications != null)
+            if (isAdditionalOrder)
+            {
+                await NotifyAdditionalOrderAsync(order, targetApt, patient, isStat, ct);
+            }
+            else if (notifications != null)
             {
                 try
                 {
@@ -227,11 +256,56 @@ public sealed partial class TestOrderService(
                 }
                 catch (Exception ex) { logger.LogWarning(ex, "Failed to send test order notifications"); }
             }
+
+            if (!isAdditionalOrder && extraCodes.Count > 0)
+            {
+                var addonSeq = await sequences.NextAsync($"order:{localDate:yyyy-MM-dd}", ct);
+                if (addonSeq > MaxOrdersPerDay) throw new SequenceExhaustedException("ORD-");
+
+                var addonItems = BuildOrderItems(extraCodes, catalog);
+                additionalOrder = new TestOrder
+                {
+                    OrderNumber = $"ORD-{localDate:yyyyMMdd}-{addonSeq:D4}",
+                    PatientId = patient.Id,
+                    AppointmentId = order.AppointmentId,
+                    PatientName = patient.FullName,
+                    PatientGender = patient.GenderString,
+                    PatientAge = order.PatientAge,
+                    DoctorId = doctorUserId,
+                    DoctorName = order.DoctorName,
+                    Priority = priority,
+                    Status = TestOrderStatus.AwaitingPayment,
+                    PaymentDeferred = isStat,
+                    IsAdditional = true,
+                    ParentOrderId = order.Id,
+                    Icd10Codes = icd,
+                    ClinicalIndication = $"Chỉ định bổ sung: {request.ClinicalIndication.Trim()}",
+                    SpecialInstructions = order.SpecialInstructions,
+                    ScheduledDate = order.ScheduledDate,
+                    TotalAmount = addonItems.Sum(i => i.Price),
+                    FastingRequired = addonItems.Any(i => IsFasting(i.PreparationNotes)),
+                    FastingHours = addonItems.Select(i => FastingHours(i.PreparationNotes)).DefaultIfEmpty(0).Max(),
+                    Items = addonItems,
+                    CreatedBy = doctorUserId,
+                    CreatedAt = now
+                };
+
+                additionalInvoice = await CreateSupplementaryInvoiceAsync(additionalOrder, targetApt, patient, now, ct);
+                if (additionalInvoice != null) additionalOrder.InvoiceId = additionalInvoice.Id;
+
+                await orders.InsertAsync(additionalOrder, ct);
+                await NotifyAdditionalOrderAsync(additionalOrder, targetApt, patient, isStat, ct);
+            }
         }
 
-        logger.LogInformation("Test order {OrderNumber} created by doctor {DoctorId} for {Patient} ({Priority}, {Status}, {Count} tests)",
-            order.OrderNumber, doctorUserId, PiiMasker.MaskName(order.PatientName), order.Priority, order.Status, items.Count);
-        return Map(order);
+        logger.LogInformation("Test order {OrderNumber} created by doctor {DoctorId} for {Patient} ({Priority}, {Status}, {Count} tests, Additional={Additional})",
+            order.OrderNumber, doctorUserId, PiiMasker.MaskName(order.PatientName), order.Priority, order.Status, items.Count, order.IsAdditional);
+        var response = Map(order, primaryInvoice?.InvoiceCode);
+        if (additionalOrder != null)
+        {
+            response.AdditionalOrder = Map(additionalOrder, additionalInvoice?.InvoiceCode);
+        }
+        return response;
     }
 
     /// <inheritdoc />
@@ -287,6 +361,10 @@ public sealed partial class TestOrderService(
 
         var collected = TestOrderStatusRules.IsSampleCollectedOrLater(order.Status)
                         || (await specimens.GetByOrderAsync(updated.OrderNumber, ct)).Count > 0;
+        if (updated.PaidAt == null && invoices != null)
+        {
+            await invoices.VoidUnpaidByOrderIdAsync(updated.Id, ct);
+        }
         var refund = await refunds.OnOrderCancelledAsync(updated, collected, new Actor(actorUserId, actorName, role), note, ct);
         var dto = Map(updated);
         dto.RefundCode = refund?.RefundCode;
@@ -391,7 +469,113 @@ public sealed partial class TestOrderService(
     private static int FastingHours(string? notes) =>
         !IsFasting(notes) ? 0 : notes!.Contains("12") ? 12 : notes.Contains('8') ? 8 : 0;
 
-    private static TestOrderResponseDto Map(TestOrder o) => new()
+    private static List<TestOrderItem> BuildOrderItems(IEnumerable<string> selectedCodes, Dictionary<string, ServicePackage> catalog) =>
+        selectedCodes.Select(c =>
+        {
+            var pkg = catalog[c];
+            var tube = TubeRules.For(pkg.Code, pkg.Name, pkg.Category);
+            return new TestOrderItem
+            {
+                TestCode = pkg.Code,
+                TestName = pkg.Name,
+                Category = pkg.Category ?? string.Empty,
+                TubeType = tube.TubeType,
+                TubeColor = tube.Color,
+                VolumeMl = 0,
+                TurnaroundTime = string.Empty,
+                PreparationNotes = pkg.PreparationNotes ?? string.Empty,
+                Price = pkg.Price
+            };
+        }).ToList();
+
+    private async Task<Invoice?> CreateSupplementaryInvoiceAsync(TestOrder addonOrder, Appointment? linkedApt, Patient patient, DateTime now, CancellationToken ct)
+    {
+        if (invoices == null) return null;
+        try
+        {
+            var invoicePatientId = !string.IsNullOrWhiteSpace(linkedApt?.PatientId)
+                ? linkedApt.PatientId
+                : (!string.IsNullOrWhiteSpace(patient.AccountId) ? patient.AccountId : patient.Id);
+
+            var inv = new Invoice
+            {
+                InvoiceCode = $"INV-{now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
+                PatientId = invoicePatientId,
+                PatientName = addonOrder.PatientName,
+                PatientPhone = patient.PhoneNumber,
+                AppointmentId = linkedApt?.Id ?? addonOrder.AppointmentId,
+                AppointmentCode = linkedApt?.AppointmentCode,
+                OrderId = addonOrder.Id,
+                OrderNumber = addonOrder.OrderNumber,
+                IsAdditional = true,
+                Items = addonOrder.Items.Select(i => new InvoiceItem
+                {
+                    ItemCode = i.TestCode,
+                    ItemName = $"[Chỉ định bổ sung] {i.TestName}",
+                    Quantity = 1,
+                    UnitPrice = i.Price
+                }).ToList(),
+                SubTotal = addonOrder.TotalAmount,
+                DiscountAmount = 0,
+                TotalAmount = addonOrder.TotalAmount,
+                Status = InvoiceStatus.Unpaid,
+                PaymentMethod = PaymentMethod.BankingQR,
+                CreatedAt = now
+            };
+            return await invoices.CreateAsync(inv, ct);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to auto-create supplementary invoice for order {OrderNumber}", addonOrder.OrderNumber);
+            return null;
+        }
+    }
+
+    private async Task NotifyAdditionalOrderAsync(TestOrder addonOrder, Appointment? linkedApt, Patient patient, bool isStat, CancellationToken ct)
+    {
+        if (notifications == null) return;
+        try
+        {
+            var patientNotifyId = !string.IsNullOrWhiteSpace(patient.AccountId)
+                ? patient.AccountId
+                : (!string.IsNullOrWhiteSpace(linkedApt?.PatientId) ? linkedApt.PatientId : addonOrder.PatientId);
+            var pkgSummary = string.Join(", ", addonOrder.Items.Select(i => i.TestName).Distinct());
+
+            if (!string.IsNullOrWhiteSpace(patientNotifyId))
+            {
+                await notifications.CreateNotificationAsync(new CreateNotificationDto
+                {
+                    UserId = patientNotifyId,
+                    Role = RoleNames.Patient,
+                    Title = $"Chỉ định xét nghiệm bổ sung #{addonOrder.OrderNumber}",
+                    Message = $"BS. {addonOrder.DoctorName} vừa chỉ định thêm: {pkgSummary} ({addonOrder.TotalAmount:N0} đ). Vui lòng quét mã VietQR để hoàn tất thanh toán.",
+                    Type = "AdditionalTestPaymentRequired",
+                    ReferenceId = addonOrder.Id
+                }, ct);
+            }
+
+            if (isStat)
+            {
+                await notifications.CreateNotificationAsync(new CreateNotificationDto
+                {
+                    UserId = "ROLE_LAB",
+                    Role = RoleNames.Lab,
+                    Title = $"[STAT] Chỉ định bổ sung khẩn #{addonOrder.OrderNumber}",
+                    Message = $"BS. {addonOrder.DoctorName} vừa chỉ định bổ sung khẩn (STAT) #{addonOrder.OrderNumber} cho bệnh nhân {addonOrder.PatientName}. Được phép lấy mẫu ngay, thanh toán sau.",
+                    Type = "TestOrderCreated",
+                    ReferenceId = addonOrder.Id
+                }, ct);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to send additional order notifications for {OrderNumber}", addonOrder.OrderNumber);
+        }
+    }
+
+    private static TestOrderResponseDto Map(TestOrder o) => Map(o, null);
+
+    private static TestOrderResponseDto Map(TestOrder o, string? invoiceCode) => new()
     {
         Id = o.Id,
         OrderNumber = o.OrderNumber,
@@ -407,6 +591,11 @@ public sealed partial class TestOrderService(
         ClinicalIndication = o.ClinicalIndication,
         Icd10Codes = o.Icd10Codes,
         PaymentDeferred = o.PaymentDeferred,
+        PaidAt = o.PaidAt,
+        IsAdditional = o.IsAdditional,
+        ParentOrderId = o.ParentOrderId,
+        InvoiceId = o.InvoiceId,
+        InvoiceCode = invoiceCode,
         SpecialInstructions = o.SpecialInstructions,
         ScheduledDate = o.ScheduledDate,
         TotalAmount = o.TotalAmount,

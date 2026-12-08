@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using BMS.Application.DTOs.Billing;
+using BMS.Application.DTOs.Notifications;
 using BMS.Application.Interfaces;
 using BMS.Application.Options;
 using BMS.Core;
+using BMS.Core.Constants;
 using BMS.Core.Entities;
 using BMS.Core.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -12,7 +14,7 @@ using Microsoft.Extensions.Options;
 namespace BMS.Application.Services;
 
 /// <summary>
-/// Confirms an appointment when SePay reports an incoming bank transfer that matches the appointment code and amount.
+/// Confirms an appointment or additional test order when SePay reports an incoming bank transfer.
 /// </summary>
 public sealed class SePayPaymentService(
     IAppointmentRepository appointments,
@@ -20,9 +22,13 @@ public sealed class SePayPaymentService(
     IPatientOwnership ownership,
     IInvoiceRepository invoices,
     IOptions<SePayOptions> options,
-    ILogger<SePayPaymentService> logger)
+    ILogger<SePayPaymentService> logger,
+    ITestOrderRepository? orders = null,
+    IPatientRepository? patients = null,
+    INotificationService? notifications = null)
 {
     private static readonly Regex AppointmentCodePattern = new(@"APT-?\d{6}-?\d+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex OrderCodePattern = new(@"ORD-?\d{8}-?\d+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     public bool IsConfigured =>
         !string.IsNullOrWhiteSpace(options.Value.AccountNumber) &&
@@ -121,7 +127,9 @@ public sealed class SePayPaymentService(
             try
             {
                 var invoiceList = await invoices.GetInvoicesAsync(appointment.PatientId, InvoiceStatus.Unpaid, null, null, 1, 50, ct);
-                var linkedInvoice = invoiceList.FirstOrDefault(i => i.AppointmentId == appointment.Id || i.AppointmentId == appointment.AppointmentCode);
+                var linkedInvoice = invoiceList.FirstOrDefault(i =>
+                    string.IsNullOrWhiteSpace(i.OrderId) &&
+                    (i.AppointmentId == appointment.Id || i.AppointmentId == appointment.AppointmentCode));
                 if (linkedInvoice != null)
                 {
                     linkedInvoice.Status = InvoiceStatus.Paid;
@@ -144,6 +152,25 @@ public sealed class SePayPaymentService(
     {
         if (!string.Equals(payload.TransferType, "in", StringComparison.OrdinalIgnoreCase))
             return;
+
+        var matchedOrder = await MatchOrderAsync(payload, ct);
+        if (matchedOrder != null)
+        {
+            if (IsOrderPaid(matchedOrder))
+                return;
+
+            if (matchedOrder.TotalAmount <= 0 || payload.TransferAmount + 0.01m < matchedOrder.TotalAmount)
+            {
+                logger.LogWarning(
+                    "SePay transfer {TransactionId} for order {OrderNumber} amount {Paid} is below expected {Expected}.",
+                    payload.Id, matchedOrder.OrderNumber, payload.TransferAmount, matchedOrder.TotalAmount);
+                return;
+            }
+
+            var orderTxRef = payload.Id.ToString(CultureInfo.InvariantCulture);
+            await SettleOrderPaymentAsync(matchedOrder, orderTxRef, payload.TransferAmount, "SEPAY-WEBHOOK", ct);
+            return;
+        }
 
         var appointment = await MatchAppointmentAsync(payload, ct);
         if (appointment == null)
@@ -179,9 +206,10 @@ public sealed class SePayPaymentService(
             {
                 var invoiceList = await invoices.GetInvoicesAsync(appointment.PatientId, null, null, null, 1, 50, ct);
                 var linkedInvoice = invoiceList.FirstOrDefault(i =>
-                    i.AppointmentId == appointment.Id ||
-                    i.AppointmentId == appointment.AppointmentCode ||
-                    i.AppointmentCode == appointment.AppointmentCode);
+                    string.IsNullOrWhiteSpace(i.OrderId) &&
+                    (i.AppointmentId == appointment.Id ||
+                     i.AppointmentId == appointment.AppointmentCode ||
+                     i.AppointmentCode == appointment.AppointmentCode));
                 if (linkedInvoice != null)
                 {
                     linkedInvoice.Status = InvoiceStatus.Paid;
@@ -202,6 +230,308 @@ public sealed class SePayPaymentService(
                 logger.LogWarning(ex, "Failed to update linked invoice on SePay webhook for appointment {AppointmentId}", appointment.Id);
             }
         }
+    }
+
+    public async Task<SePayCheckoutDto?> GetOrderCheckoutAsync(string orderId, string? currentUserId, bool isPatient, CancellationToken ct)
+    {
+        if (orders == null || string.IsNullOrWhiteSpace(orderId)) return null;
+        var order = await FindOrderAsync(orderId.Trim(), ct);
+        if (order == null || order.Status == TestOrderStatus.Cancelled) return null;
+
+        if (isPatient && !string.IsNullOrWhiteSpace(currentUserId))
+        {
+            var isOwn = string.Equals(order.PatientId, currentUserId, StringComparison.Ordinal)
+                || await ownership.IsOwnPatientAsync(currentUserId, order.PatientId, ct);
+            if (!isOwn) return null;
+        }
+
+        var invoice = await invoices.GetByOrderIdAsync(order.Id, ct);
+        Appointment? linkedApt = null;
+        if (!string.IsNullOrWhiteSpace(order.AppointmentId))
+        {
+            linkedApt = await FindAppointmentAsync(order.AppointmentId, ct);
+        }
+
+        var amount = order.TotalAmount > 0 ? order.TotalAmount : (invoice?.TotalAmount ?? 0m);
+        var content = BuildOrderPaymentCode(order.OrderNumber);
+        var account = options.Value.AccountNumber?.Trim() ?? string.Empty;
+        var bank = options.Value.BankCode?.Trim() ?? string.Empty;
+        var qr = string.Empty;
+        if (IsConfigured && amount > 0)
+        {
+            qr = "https://qr.sepay.vn/img?acc=" + Uri.EscapeDataString(account)
+                + "&bank=" + Uri.EscapeDataString(bank)
+                + "&amount=" + amount.ToString("0", CultureInfo.InvariantCulture)
+                + "&des=" + Uri.EscapeDataString(content);
+        }
+
+        var pkgSummary = order.Items != null && order.Items.Count > 0
+            ? string.Join(", ", order.Items.Select(i => !string.IsNullOrWhiteSpace(i.TestName) ? i.TestName : i.TestCode).Distinct())
+            : "Xét nghiệm chỉ định bổ sung";
+
+        var paid = IsOrderPaid(order) || invoice?.Status == InvoiceStatus.Paid;
+        return new SePayCheckoutDto
+        {
+            AppointmentId = linkedApt?.Id ?? order.AppointmentId ?? order.Id,
+            AppointmentCode = linkedApt?.AppointmentCode ?? order.AppointmentId ?? order.OrderNumber,
+            OrderId = order.Id,
+            OrderNumber = order.OrderNumber,
+            IsAdditionalOrder = order.IsAdditional,
+            PackageName = pkgSummary,
+            VisitDate = ClinicClock.CalendarDate(order.ScheduledDate).ToString("dd/MM/yyyy", CultureInfo.InvariantCulture),
+            SlotTime = order.CreatedAt.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture),
+            DoctorName = order.DoctorName,
+            RoomName = linkedApt?.RoomId ?? "Phòng khám lâm sàng",
+            TransactionId = invoice?.TransactionReference ?? invoice?.ReceiptNumber,
+            PaidAt = (order.PaidAt ?? invoice?.PaidAt)?.ToLocalTime().ToString("dd/MM/yyyy HH:mm"),
+            Status = order.Status.ToString(),
+            Paid = paid,
+            Amount = amount,
+            TransferContent = content,
+            AccountNumber = account,
+            BankCode = bank,
+            AccountName = options.Value.AccountName?.Trim() ?? string.Empty,
+            QrUrl = qr,
+            AllowSandbox = CanSimulate(isPatient)
+        };
+    }
+
+    public async Task<bool> SimulateOrderPaymentSuccessAsync(string orderId, string? currentUserId, bool isPatient, CancellationToken ct)
+    {
+        if (!CanSimulate(isPatient) || orders == null || string.IsNullOrWhiteSpace(orderId)) return false;
+        var order = await FindOrderAsync(orderId.Trim(), ct);
+        if (order == null || order.Status == TestOrderStatus.Cancelled) return false;
+
+        if (isPatient && !string.IsNullOrWhiteSpace(currentUserId))
+        {
+            var isOwn = string.Equals(order.PatientId, currentUserId, StringComparison.Ordinal)
+                || await ownership.IsOwnPatientAsync(currentUserId, order.PatientId, ct);
+            if (!isOwn) return false;
+        }
+
+        if (IsOrderPaid(order)) return true;
+
+        var demoTxId = $"DEMO-ORD-{DateTime.UtcNow:yyyyMMddHHmmss}-{Random.Shared.Next(1000, 9999)}";
+        return await SettleOrderPaymentAsync(order, demoTxId, order.TotalAmount, currentUserId ?? "SEPAY-DEMO", ct);
+    }
+
+    public async Task<List<PendingAdditionalOrderDto>> GetPatientAdditionalOrdersAsync(
+        string currentUserId,
+        bool onlyPending,
+        CancellationToken ct)
+    {
+        if (orders == null || string.IsNullOrWhiteSpace(currentUserId)) return [];
+        var patientKeys = new HashSet<string>(StringComparer.Ordinal) { currentUserId.Trim() };
+        if (patients != null)
+        {
+            try
+            {
+                var p = await patients.GetByAccountIdAsync(currentUserId.Trim(), ct)
+                        ?? await patients.GetByIdOrCodeAsync(currentUserId.Trim(), ct);
+                if (p != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(p.Id)) patientKeys.Add(p.Id);
+                    if (!string.IsNullOrWhiteSpace(p.PatientCode)) patientKeys.Add(p.PatientCode);
+                    if (!string.IsNullOrWhiteSpace(p.AccountId)) patientKeys.Add(p.AccountId);
+                }
+            }
+            catch { }
+        }
+
+        var list = await orders.GetByPatientIdsAsync(patientKeys, isAdditional: true, limit: 50, ct);
+        var results = new List<PendingAdditionalOrderDto>();
+        foreach (var order in list)
+        {
+            if (order.Status is TestOrderStatus.Draft or TestOrderStatus.Cancelled) continue;
+            var paid = IsOrderPaid(order);
+            if (onlyPending && (paid || order.PaymentDeferred)) continue;
+
+            var invoice = await invoices.GetByOrderIdAsync(order.Id, ct);
+            if (!paid && invoice?.Status == InvoiceStatus.Paid) paid = true;
+            if (onlyPending && paid) continue;
+
+            Appointment? linkedApt = null;
+            if (!string.IsNullOrWhiteSpace(order.AppointmentId))
+            {
+                linkedApt = await FindAppointmentAsync(order.AppointmentId, ct);
+            }
+
+            SePayCheckoutDto? checkout = !paid
+                ? await GetOrderCheckoutAsync(order.Id, currentUserId, isPatient: false, ct)
+                : null;
+
+            results.Add(new PendingAdditionalOrderDto
+            {
+                OrderId = order.Id,
+                OrderNumber = order.OrderNumber,
+                AppointmentId = linkedApt?.Id ?? order.AppointmentId,
+                AppointmentCode = linkedApt?.AppointmentCode ?? order.AppointmentId,
+                InvoiceId = invoice?.Id ?? order.InvoiceId,
+                InvoiceCode = invoice?.InvoiceCode,
+                DoctorName = order.DoctorName,
+                ClinicalIndication = order.ClinicalIndication,
+                Priority = order.Priority == SamplePriority.Stat ? "STAT" : order.Priority.ToString(),
+                Status = order.Status.ToString(),
+                Paid = paid,
+                IsAdditional = order.IsAdditional,
+                Amount = order.TotalAmount > 0 ? order.TotalAmount : (invoice?.TotalAmount ?? 0m),
+                CreatedAt = order.CreatedAt,
+                PaidAt = order.PaidAt ?? invoice?.PaidAt,
+                Items = order.Items.Select(i => new PendingAdditionalOrderItemDto
+                {
+                    TestCode = i.TestCode,
+                    TestName = i.TestName,
+                    Price = i.Price
+                }).ToList(),
+                Checkout = checkout
+            });
+        }
+        return results;
+    }
+
+    private static bool IsOrderPaid(TestOrder order) =>
+        order.PaidAt != null
+        || order.Status == TestOrderStatus.PaidPendingSample
+        || TestOrderStatusRules.IsSampleCollectedOrLater(order.Status);
+
+    private async Task<bool> SettleOrderPaymentAsync(TestOrder order, string txRef, decimal paidAmount, string actorId, CancellationToken ct)
+    {
+        if (orders == null) return false;
+        var now = DateTime.UtcNow;
+        var marked = await orders.TryMarkPaidAsync(order.Id, actorId, now, ct);
+        if (marked == null && !IsOrderPaid(order)) return false;
+
+        try
+        {
+            var inv = await invoices.GetByOrderIdAsync(order.Id, ct);
+            if (inv != null && inv.Status != InvoiceStatus.Paid)
+            {
+                inv.Status = InvoiceStatus.Paid;
+                inv.PaidAt = now;
+                inv.PaymentMethod = PaymentMethod.BankingQR;
+                inv.TransactionReference = txRef;
+                if (paidAmount > 0)
+                {
+                    inv.TotalAmount = paidAmount;
+                    if (inv.SubTotal <= 0) inv.SubTotal = paidAmount;
+                }
+                inv.ReceiptNumber ??= $"REC-{now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+                await invoices.UpdateAsync(inv, ct);
+            }
+            else if (inv == null)
+            {
+                var linkedApt = !string.IsNullOrWhiteSpace(order.AppointmentId)
+                    ? await FindAppointmentAsync(order.AppointmentId, ct)
+                    : null;
+                var newInv = new Invoice
+                {
+                    InvoiceCode = $"INV-{now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
+                    PatientId = !string.IsNullOrWhiteSpace(linkedApt?.PatientId) ? linkedApt.PatientId : order.PatientId,
+                    PatientName = order.PatientName,
+                    AppointmentId = linkedApt?.Id ?? order.AppointmentId,
+                    AppointmentCode = linkedApt?.AppointmentCode,
+                    OrderId = order.Id,
+                    OrderNumber = order.OrderNumber,
+                    Items = order.Items.Select(i => new InvoiceItem
+                    {
+                        ItemCode = i.TestCode,
+                        ItemName = i.TestName,
+                        Quantity = 1,
+                        UnitPrice = i.Price
+                    }).ToList(),
+                    SubTotal = paidAmount > 0 ? paidAmount : order.TotalAmount,
+                    TotalAmount = paidAmount > 0 ? paidAmount : order.TotalAmount,
+                    Status = InvoiceStatus.Paid,
+                    PaymentMethod = PaymentMethod.BankingQR,
+                    TransactionReference = txRef,
+                    ReceiptNumber = $"REC-{now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
+                    PaidAt = now,
+                    CreatedAt = now
+                };
+                await invoices.CreateAsync(newInv, ct);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to update supplementary invoice for order {OrderNumber}", order.OrderNumber);
+        }
+
+        if (notifications != null)
+        {
+            try
+            {
+                await notifications.CreateNotificationAsync(new CreateNotificationDto
+                {
+                    UserId = "ROLE_LAB",
+                    Role = RoleNames.Lab,
+                    Title = $"Chỉ định bổ sung #{order.OrderNumber} đã thanh toán",
+                    Message = $"Bệnh nhân {order.PatientName} đã thanh toán chỉ định bổ sung #{order.OrderNumber} qua SePay VietQR. Vui lòng tiếp nhận và lấy mẫu.",
+                    Type = "TestOrderCreated",
+                    ReferenceId = order.Id
+                }, ct);
+
+                if (!string.IsNullOrWhiteSpace(order.PatientId))
+                {
+                    await notifications.CreateNotificationAsync(new CreateNotificationDto
+                    {
+                        UserId = order.PatientId,
+                        Role = RoleNames.Patient,
+                        Title = $"Thanh toán thành công #{order.OrderNumber}",
+                        Message = $"Đã nhận thanh toán cho chỉ định bổ sung #{order.OrderNumber}. Phiếu xét nghiệm đã được chuyển sang Phòng Lab.",
+                        Type = "AdditionalTestPaid",
+                        ReferenceId = order.Id
+                    }, ct);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to send payment confirmation notifications for order {OrderNumber}", order.OrderNumber);
+            }
+        }
+
+        logger.LogInformation("Additional order {OrderNumber} settled via SePay transaction {TxRef}", order.OrderNumber, txRef);
+        return true;
+    }
+
+    private string BuildOrderPaymentCode(string orderNumber)
+    {
+        var prefix = string.IsNullOrWhiteSpace(options.Value.PaymentPrefix) ? "SEVQR" : options.Value.PaymentPrefix.Trim();
+        var compact = Regex.Replace(orderNumber ?? string.Empty, "[^A-Za-z0-9]", "").ToUpperInvariant();
+        if (!compact.StartsWith("ORD", StringComparison.Ordinal))
+            compact = "ORD" + compact;
+        return prefix + compact;
+    }
+
+    private async Task<TestOrder?> MatchOrderAsync(SePayWebhookPayload payload, CancellationToken ct)
+    {
+        if (orders == null) return null;
+        var haystack = $"{payload.Code} {payload.Content}";
+        var prefix = string.IsNullOrWhiteSpace(options.Value.PaymentPrefix) ? "SEVQR" : options.Value.PaymentPrefix.Trim();
+        var prefixed = Regex.Match(haystack, Regex.Escape(prefix) + @"ORD(\d{8})(\d+)", RegexOptions.IgnoreCase);
+        if (prefixed.Success)
+        {
+            var normalized = $"ORD-{prefixed.Groups[1].Value}-{prefixed.Groups[2].Value}";
+            var found = await orders.GetByOrderNumberAsync(normalized, ct);
+            if (found != null) return found;
+        }
+
+        foreach (Match match in OrderCodePattern.Matches(haystack))
+        {
+            var compact = Regex.Replace(match.Value, "[^A-Za-z0-9]", "").ToUpperInvariant();
+            if (compact.Length >= 12 && compact.StartsWith("ORD", StringComparison.Ordinal))
+            {
+                var normalized = $"ORD-{compact[3..11]}-{compact[11..]}";
+                var found = await orders.GetByOrderNumberAsync(normalized, ct);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private async Task<TestOrder?> FindOrderAsync(string idOrNumber, CancellationToken ct)
+    {
+        if (orders == null) return null;
+        return await orders.GetByIdAsync(idOrNumber, ct) ?? await orders.GetByOrderNumberAsync(idOrNumber, ct);
     }
 
     private string BuildPaymentCode(string appointmentCode)

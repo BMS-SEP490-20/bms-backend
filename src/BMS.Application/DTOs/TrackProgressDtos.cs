@@ -58,5 +58,11 @@ public class TrackProgressResponse
     public string? RejectionReason { get; set; }
     public bool IsRerunRequested { get; set; }
     public string? RerunReason { get; set; }
+    public string? OrderId { get; set; }
+    public string? AppointmentId { get; set; }
+    public bool IsAdditional { get; set; }
+    public string? OrderStatus { get; set; }
+    public bool RequiresPayment { get; set; }
+    public decimal TotalAmount { get; set; }
     public List<TrackingStepDto> Steps { get; set; } = new();
 }

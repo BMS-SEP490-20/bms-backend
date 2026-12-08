@@ -1,6 +1,8 @@
 using BMS.Application.Common;
 using BMS.Application.DTOs.Billing;
+using BMS.Application.DTOs.Notifications;
 using BMS.Application.Interfaces;
+using BMS.Core.Constants;
 using BMS.Core.Entities;
 using BMS.Core.Interfaces;
 using System;
@@ -18,10 +20,17 @@ namespace BMS.Application.Services;
 public class ReceiptService : IReceiptService
 {
     private readonly IInvoiceRepository _invoiceRepository;
+    private readonly ITestOrderRepository? _testOrderRepository;
+    private readonly INotificationService? _notifications;
 
-    public ReceiptService(IInvoiceRepository invoiceRepository)
+    public ReceiptService(
+        IInvoiceRepository invoiceRepository,
+        ITestOrderRepository? testOrderRepository = null,
+        INotificationService? notifications = null)
     {
         _invoiceRepository = invoiceRepository;
+        _testOrderRepository = testOrderRepository;
+        _notifications = notifications;
     }
 
     public async Task<ReceiptPrintDataDto> GeneratePrintDataAsync(
@@ -180,6 +189,39 @@ public class ReceiptService : IReceiptService
         invoice.ReceiptNumber = $"REC-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpper()}";
 
         var updated = await _invoiceRepository.UpdateAsync(invoice, ct);
+        if (!string.IsNullOrWhiteSpace(invoice.OrderId) && _testOrderRepository != null)
+        {
+            var marked = await _testOrderRepository.TryMarkPaidAsync(invoice.OrderId, cashierId, DateTime.UtcNow, ct);
+            if (marked != null && _notifications != null)
+            {
+                try
+                {
+                    await _notifications.CreateNotificationAsync(new CreateNotificationDto
+                    {
+                        UserId = "ROLE_LAB",
+                        Role = RoleNames.Lab,
+                        Title = $"Chỉ định bổ sung #{marked.OrderNumber} đã thu tiền tại quầy",
+                        Message = $"Bệnh nhân {marked.PatientName} đã hoàn tất thanh toán chỉ định bổ sung #{marked.OrderNumber} tại quầy. Vui lòng tiếp nhận và lấy mẫu.",
+                        Type = "TestOrderCreated",
+                        ReferenceId = marked.Id
+                    }, ct);
+
+                    if (!string.IsNullOrWhiteSpace(marked.PatientId))
+                    {
+                        await _notifications.CreateNotificationAsync(new CreateNotificationDto
+                        {
+                            UserId = marked.PatientId,
+                            Role = RoleNames.Patient,
+                            Title = $"Đã thanh toán #{marked.OrderNumber}",
+                            Message = $"Quầy thu ngân đã xác nhận thanh toán cho chỉ định bổ sung #{marked.OrderNumber}. Phiếu xét nghiệm đã chuyển sang Phòng Lab.",
+                            Type = "AdditionalTestPaid",
+                            ReferenceId = marked.Id
+                        }, ct);
+                    }
+                }
+                catch { }
+            }
+        }
         return updated ?? invoice;
     }
 

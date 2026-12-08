@@ -19,6 +19,7 @@ public class CheckedInAppointmentDto
     public string Time { get; set; } = string.Empty;
     public List<string> Tubes { get; set; } = new();
     public string Priority { get; set; } = "Routine";
+    public bool IsAdditional { get; set; }
 }
 
 /// <summary>

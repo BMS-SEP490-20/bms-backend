@@ -8,6 +8,7 @@ using BMS.Application.DTOs.Laboratory;
 using BMS.Application.Interfaces;
 using BMS.Core.Constants;
 using BMS.Core.Entities;
+using BMS.Core.Exceptions;
 using BMS.Core.Interfaces;
 using BMS.Infrastructure.Data;
 using MongoDB.Driver;
@@ -290,6 +291,9 @@ public class SampleListService : ISampleListService
 
             foreach (var order in orders)
             {
+                if (order.IsAdditional && !TestOrderStatusRules.CanCollectSample(order))
+                    continue;
+
                 var requiredTubes = ResolveTubesFromOrder(order);
                 var existingTubes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -297,7 +301,7 @@ public class SampleListService : ISampleListService
                     existingTubes.UnionWith(byId);
                 if (!string.IsNullOrWhiteSpace(order.OrderNumber) && activeTubesByOrder.TryGetValue(order.OrderNumber, out var byNo))
                     existingTubes.UnionWith(byNo);
-                if (!string.IsNullOrWhiteSpace(order.AppointmentId) && activeTubesByOrder.TryGetValue(order.AppointmentId, out var byApt))
+                if (!order.IsAdditional && !string.IsNullOrWhiteSpace(order.AppointmentId) && activeTubesByOrder.TryGetValue(order.AppointmentId, out var byApt))
                     existingTubes.UnionWith(byApt);
 
                 var pendingTubes = requiredTubes
@@ -334,7 +338,8 @@ public class SampleListService : ISampleListService
                     PackageName = testSummary,
                     Time = localCreated.ToString("HH:mm"),
                     Tubes = pendingTubes,
-                    Priority = order.Priority.ToString()
+                    Priority = order.Priority.ToString(),
+                    IsAdditional = order.IsAdditional
                 });
             }
         }
@@ -400,16 +405,34 @@ public class SampleListService : ISampleListService
             TestOrder? matchedOrder = null;
             if (_ordersCol != null)
             {
-                var orderFilter = Builders<TestOrder>.Filter.And(
+                var activeFilter = Builders<TestOrder>.Filter.And(
                     Builders<TestOrder>.Filter.Ne(o => o.Status, TestOrderStatus.Draft),
-                    Builders<TestOrder>.Filter.Ne(o => o.Status, TestOrderStatus.Cancelled),
+                    Builders<TestOrder>.Filter.Ne(o => o.Status, TestOrderStatus.Cancelled)
+                );
+                var directFilter = Builders<TestOrder>.Filter.And(
+                    activeFilter,
                     Builders<TestOrder>.Filter.Or(
                         Builders<TestOrder>.Filter.Eq(o => o.Id, key),
-                        Builders<TestOrder>.Filter.Eq(o => o.OrderNumber, key),
-                        Builders<TestOrder>.Filter.Eq(o => o.AppointmentId, key)
+                        Builders<TestOrder>.Filter.Eq(o => o.OrderNumber, key)
                     )
                 );
-                matchedOrder = await _ordersCol.Find(orderFilter).SortByDescending(o => o.CreatedAt).FirstOrDefaultAsync();
+                matchedOrder = await _ordersCol.Find(directFilter).SortByDescending(o => o.CreatedAt).FirstOrDefaultAsync();
+                if (matchedOrder == null)
+                {
+                    var apptFilter = Builders<TestOrder>.Filter.And(
+                        activeFilter,
+                        Builders<TestOrder>.Filter.Eq(o => o.AppointmentId, key),
+                        Builders<TestOrder>.Filter.Ne(o => o.IsAdditional, true)
+                    );
+                    matchedOrder = await _ordersCol.Find(apptFilter).SortByDescending(o => o.CreatedAt).FirstOrDefaultAsync();
+                }
+            }
+
+            if (matchedOrder != null && matchedOrder.IsAdditional && !TestOrderStatusRules.CanCollectSample(matchedOrder))
+            {
+                throw new ConflictStateException(
+                    "ORDER_NOT_PAID",
+                    $"Chỉ định bổ sung {matchedOrder.OrderNumber} chưa hoàn tất thanh toán. Vui lòng yêu cầu bệnh nhân thanh toán trước khi tiếp nhận lấy mẫu.");
             }
 
             Appointment? apptDoc = null;

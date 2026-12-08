@@ -42,4 +42,7 @@ public interface ITestOrderRepository
     /// already sampled (payment deferred) only paid_at is set. Returns null when already paid or not payable.
     /// </summary>
     Task<TestOrder?> TryMarkPaidAsync(string id, string actorUserId, DateTime nowUtc, CancellationToken ct = default);
+
+    Task<IReadOnlyList<TestOrder>> GetByPatientIdsAsync(IReadOnlyCollection<string> patientIds, bool? isAdditional = null, int limit = 100, CancellationToken ct = default)
+        => Task.FromResult<IReadOnlyList<TestOrder>>(Array.Empty<TestOrder>());
 }

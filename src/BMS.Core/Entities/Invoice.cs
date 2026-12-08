@@ -76,6 +76,13 @@ public class Invoice
     [BsonIgnoreIfNull]
     public string? OrderId { get; set; }
 
+    [BsonElement("orderNumber")]
+    [BsonIgnoreIfNull]
+    public string? OrderNumber { get; set; }
+
+    [BsonElement("isAdditional")]
+    public bool IsAdditional { get; set; }
+
     /// <summary>BHYT deduction applied (server-computed, decimal).</summary>
     [BsonElement("insuranceDeduction")]
     public decimal InsuranceDeduction { get; set; }

@@ -36,6 +36,9 @@ public class InvoiceRepository : IInvoiceRepository
     public async Task<Invoice?> GetPaidByOrderIdAsync(string orderId, CancellationToken ct = default) =>
         await _collection.Find(x => x.OrderId == orderId && x.Status == InvoiceStatus.Paid).SortByDescending(x => x.PaidAt).FirstOrDefaultAsync(ct);
 
+    public async Task<Invoice?> GetByOrderIdAsync(string orderId, CancellationToken ct = default) =>
+        await _collection.Find(x => x.OrderId == orderId || x.OrderNumber == orderId).SortByDescending(x => x.CreatedAt).FirstOrDefaultAsync(ct);
+
     /// <inheritdoc />
     public async Task<bool> TryMarkRefundedAsync(string invoiceId, InvoiceStatus to, CancellationToken ct = default) =>
         (await _collection.UpdateOneAsync(x => x.Id == invoiceId && x.Status == InvoiceStatus.Paid,
@@ -65,7 +68,7 @@ public class InvoiceRepository : IInvoiceRepository
         int pageSize = 20,
         CancellationToken ct = default)
     {
-        var filter = BuildFilter(patientId, status, fromDate, toDate);
+        var filter = await BuildFilterAsync(patientId, status, fromDate, toDate, ct);
         var list = await _collection.Find(filter)
             .SortByDescending(x => x.CreatedAt)
             .Skip((page - 1) * pageSize)
@@ -126,7 +129,7 @@ public class InvoiceRepository : IInvoiceRepository
         DateTime? toDate,
         CancellationToken ct = default)
     {
-        var filter = BuildFilter(patientId, status, fromDate, toDate);
+        var filter = await BuildFilterAsync(patientId, status, fromDate, toDate, ct);
         return await _collection.CountDocumentsAsync(filter, cancellationToken: ct);
     }
 
@@ -179,18 +182,50 @@ public class InvoiceRepository : IInvoiceRepository
         return await _collection.FindOneAndUpdateAsync(x => x.Id == existing.Id, update, options, ct);
     }
 
-    private static FilterDefinition<Invoice> BuildFilter(
+    private async Task<FilterDefinition<Invoice>> BuildFilterAsync(
         string? patientId,
         InvoiceStatus? status,
         DateTime? fromDate,
-        DateTime? toDate)
+        DateTime? toDate,
+        CancellationToken ct)
     {
         var builder = Builders<Invoice>.Filter;
         var filters = new List<FilterDefinition<Invoice>>();
 
         if (!string.IsNullOrWhiteSpace(patientId))
         {
-            filters.Add(builder.Eq(x => x.PatientId, patientId));
+            var keys = new HashSet<string>(StringComparer.Ordinal) { patientId.Trim() };
+            try
+            {
+                var pCol = _database.GetCollection<MongoDB.Bson.BsonDocument>("patients");
+                var pf = Builders<MongoDB.Bson.BsonDocument>.Filter;
+                var orList = new List<FilterDefinition<MongoDB.Bson.BsonDocument>>
+                {
+                    pf.Eq("_id", patientId.Trim()),
+                    pf.Eq("account_id", patientId.Trim()),
+                    pf.Eq("accountId", patientId.Trim()),
+                    pf.Eq("patient_code", patientId.Trim()),
+                    pf.Eq("patientCode", patientId.Trim())
+                };
+                if (MongoDB.Bson.ObjectId.TryParse(patientId.Trim(), out var oid))
+                    orList.Add(pf.Eq("_id", oid));
+
+                var pDoc = await pCol.Find(pf.Or(orList)).FirstOrDefaultAsync(ct);
+                if (pDoc != null)
+                {
+                    foreach (var field in new[] { "_id", "account_id", "accountId", "patient_code", "patientCode" })
+                    {
+                        if (pDoc.TryGetValue(field, out var val) && !val.IsBsonNull)
+                        {
+                            var s = val.IsString ? val.AsString : val.ToString();
+                            if (!string.IsNullOrWhiteSpace(s)) keys.Add(s.Trim());
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            filters.Add(keys.Count == 1 ? builder.Eq(x => x.PatientId, patientId.Trim()) : builder.In(x => x.PatientId, keys));
         }
 
         if (status.HasValue)

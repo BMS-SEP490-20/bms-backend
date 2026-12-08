@@ -94,4 +94,17 @@ public sealed class TestOrderRepository(IMongoDatabase database) : ITestOrderRep
                 & F.In(o => o.Status, new[] { TestOrderStatus.SampleCollected, TestOrderStatus.InAnalysis, TestOrderStatus.Completed }),
             Builders<TestOrder>.Update.Set(o => o.PaidAt, nowUtc).Set(o => o.UpdatedAt, nowUtc), options, ct);
     }
+
+    public async Task<IReadOnlyList<TestOrder>> GetByPatientIdsAsync(
+        IReadOnlyCollection<string> patientIds,
+        bool? isAdditional = null,
+        int limit = 100,
+        CancellationToken ct = default)
+    {
+        if (patientIds == null || patientIds.Count == 0) return Array.Empty<TestOrder>();
+        var filter = F.In(o => o.PatientId, patientIds);
+        if (isAdditional.HasValue)
+            filter &= F.Eq(o => o.IsAdditional, isAdditional.Value);
+        return await _orders.Find(filter).SortByDescending(o => o.CreatedAt).Limit(Math.Clamp(limit, 1, 200)).ToListAsync(ct);
+    }
 }
