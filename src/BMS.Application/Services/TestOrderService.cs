@@ -408,9 +408,37 @@ public sealed partial class TestOrderService(
         var now = clock.GetUtcNow().UtcDateTime;
         var submitted = await orders.TrySubmitDraftAsync(order.Id, doctorUserId, icd, deferred, now, ct)
                         ?? throw new ConflictStateException("ORDER_NOT_DRAFT", "Đơn vừa được gửi hoặc hủy, vui lòng tải lại.");
+        Invoice? supplementaryInvoice = null;
+        if (submitted.IsAdditional)
+        {
+            var patient = await patients.GetByIdOrCodeAsync(submitted.PatientId, ct);
+            Appointment? linkedApt = null;
+            if (appointments != null && !string.IsNullOrWhiteSpace(submitted.AppointmentId))
+            {
+                try
+                {
+                    linkedApt = await appointments.GetByIdAsync(submitted.AppointmentId, ct)
+                             ?? await appointments.GetByCodeAsync(submitted.AppointmentId, ct);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Could not resolve appointment while submitting additional draft order {OrderNumber}", submitted.OrderNumber);
+                }
+            }
+
+            if (patient != null)
+            {
+                if (string.IsNullOrWhiteSpace(submitted.InvoiceId))
+                {
+                    supplementaryInvoice = await CreateSupplementaryInvoiceAsync(submitted, linkedApt, patient, now, ct);
+                }
+                await NotifyAdditionalOrderAsync(submitted, linkedApt, patient, deferred, ct);
+            }
+        }
+
         logger.LogInformation("Draft order {OrderNumber} submitted by doctor {DoctorId} ({Count} ICD-10 codes)",
             submitted.OrderNumber, doctorUserId, icd.Count);
-        return Map(submitted);
+        return Map(submitted, supplementaryInvoice?.InvoiceCode);
     }
 
     private static void ThrowIfNotCancellable(TestOrderStatus status, bool manager)
@@ -488,6 +516,10 @@ public sealed partial class TestOrderService(
             };
         }).ToList();
 
+    /// <summary>
+    /// Automatically creates an unpaid supplementary invoice linked to an additional test order
+    /// so Receptionists can collect payment at the billing counter before forwarding to the lab.
+    /// </summary>
     private async Task<Invoice?> CreateSupplementaryInvoiceAsync(TestOrder addonOrder, Appointment? linkedApt, Patient patient, DateTime now, CancellationToken ct)
     {
         if (invoices == null) return null;
@@ -531,6 +563,10 @@ public sealed partial class TestOrderService(
         }
     }
 
+    /// <summary>
+    /// Dispatches notifications to the Patient, Receptionist billing counter, and (for STAT orders) the Lab
+    /// when a doctor issues an additional test order requiring supplementary payment.
+    /// </summary>
     private async Task NotifyAdditionalOrderAsync(TestOrder addonOrder, Appointment? linkedApt, Patient patient, bool isStat, CancellationToken ct)
     {
         if (notifications == null) return;
@@ -548,11 +584,21 @@ public sealed partial class TestOrderService(
                     UserId = patientNotifyId,
                     Role = RoleNames.Patient,
                     Title = $"Chỉ định xét nghiệm bổ sung #{addonOrder.OrderNumber}",
-                    Message = $"BS. {addonOrder.DoctorName} vừa chỉ định thêm: {pkgSummary} ({addonOrder.TotalAmount:N0} đ). Vui lòng quét mã VietQR để hoàn tất thanh toán.",
+                    Message = $"BS. {addonOrder.DoctorName} vừa chỉ định thêm: {pkgSummary} ({addonOrder.TotalAmount:N0} đ). Vui lòng đến quầy Lễ tân hoặc quét mã VietQR để hoàn tất thanh toán trước khi lấy mẫu.",
                     Type = "AdditionalTestPaymentRequired",
                     ReferenceId = addonOrder.Id
                 }, ct);
             }
+
+            await notifications.CreateNotificationAsync(new CreateNotificationDto
+            {
+                UserId = "ROLE_RECEPTIONIST",
+                Role = RoleNames.Receptionist,
+                Title = $"Chỉ định bổ sung #{addonOrder.OrderNumber} chờ thu phí",
+                Message = $"BS. {addonOrder.DoctorName} vừa chỉ định thêm xét nghiệm ({pkgSummary}) cho bệnh nhân {addonOrder.PatientName} ({addonOrder.TotalAmount:N0} đ). Vui lòng thu phí tại Quầy Thu Viện Phí để chuyển phiếu sang Phòng Lab.",
+                Type = "AdditionalTestPaymentRequired",
+                ReferenceId = addonOrder.Id
+            }, ct);
 
             if (isStat)
             {
