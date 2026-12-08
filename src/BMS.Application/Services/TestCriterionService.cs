@@ -60,7 +60,7 @@ public class TestCriterionService : ITestCriterionService
             return (false, $"Test criterion code '{normalizedCode}' already exists in laboratory master data.", null);
         }
 
-        var validation = ValidateClinicalRanges(dto.NormalMin, dto.NormalMax, dto.PanicLow, dto.PanicHigh);
+        var validation = ValidateClinicalRanges(dto.ValueType, dto.NormalMin, dto.NormalMax, dto.PanicLow, dto.PanicHigh);
         if (!validation.IsValid)
         {
             return (false, validation.Message, null);
@@ -99,7 +99,7 @@ public class TestCriterionService : ITestCriterionService
             return (false, "Test criterion not found.", null);
         }
 
-        var validation = ValidateClinicalRanges(dto.NormalMin, dto.NormalMax, dto.PanicLow, dto.PanicHigh);
+        var validation = ValidateClinicalRanges(dto.ValueType, dto.NormalMin, dto.NormalMax, dto.PanicLow, dto.PanicHigh);
         if (!validation.IsValid)
         {
             return (false, validation.Message, null);
@@ -142,35 +142,47 @@ public class TestCriterionService : ITestCriterionService
     }
 
     /// <summary>
-    /// Validates biological and panic range inequalities: PanicLow <= NormalMin <= NormalMax <= PanicHigh.
+    /// Validates biological and panic range inequalities: PanicLow &lt; NormalMin &lt; NormalMax &lt; PanicHigh.
     /// </summary>
     private static (bool IsValid, string Message) ValidateClinicalRanges(
+        string? valueType,
         double? normalMin,
         double? normalMax,
         double? panicLow,
         double? panicHigh)
     {
+        if (string.Equals(valueType, "Numeric", StringComparison.OrdinalIgnoreCase) &&
+            !normalMin.HasValue && !normalMax.HasValue)
+        {
+            return (false, "Chỉ số định lượng bắt buộc phải có ít nhất một cận tham chiếu bình thường (NormalMin hoặc NormalMax).");
+        }
+
         if ((normalMin.HasValue && (!double.IsFinite(normalMin.Value) || normalMin.Value < 0)) ||
             (normalMax.HasValue && (!double.IsFinite(normalMax.Value) || normalMax.Value < 0)) ||
             (panicLow.HasValue && (!double.IsFinite(panicLow.Value) || panicLow.Value < 0)) ||
             (panicHigh.HasValue && (!double.IsFinite(panicHigh.Value) || panicHigh.Value < 0)))
         {
-            return (false, "Clinical reference and panic bounds must be finite non-negative numbers.");
+            return (false, "Các cận tham chiếu lâm sàng và ngưỡng nguy kịch phải là số hữu hạn không âm (>= 0).");
         }
 
         if (normalMin.HasValue && normalMax.HasValue && normalMin.Value >= normalMax.Value)
         {
-            return (false, $"Normal minimum ({normalMin}) must be strictly less than normal maximum ({normalMax}).");
+            return (false, $"Cận dưới bình thường ({normalMin}) phải nhỏ hơn hoàn toàn cận trên ({normalMax}).");
         }
 
         if (panicLow.HasValue && normalMin.HasValue && panicLow.Value >= normalMin.Value)
         {
-            return (false, $"Panic low critical threshold ({panicLow}) must be strictly less than normal minimum ({normalMin}).");
+            return (false, $"Ngưỡng nguy kịch dưới ({panicLow}) phải nhỏ hơn hoàn toàn cận dưới bình thường ({normalMin}).");
         }
 
         if (panicHigh.HasValue && normalMax.HasValue && panicHigh.Value <= normalMax.Value)
         {
-            return (false, $"Panic high critical threshold ({panicHigh}) must be strictly greater than normal maximum ({normalMax}).");
+            return (false, $"Ngưỡng nguy kịch trên ({panicHigh}) phải lớn hơn hoàn toàn cận trên bình thường ({normalMax}).");
+        }
+
+        if (panicLow.HasValue && panicHigh.HasValue && panicLow.Value >= panicHigh.Value)
+        {
+            return (false, $"Ngưỡng nguy kịch dưới ({panicLow}) phải nhỏ hơn ngưỡng nguy kịch trên ({panicHigh}).");
         }
 
         return (true, string.Empty);
