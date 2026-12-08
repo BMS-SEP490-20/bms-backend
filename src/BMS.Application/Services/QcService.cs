@@ -424,11 +424,23 @@ public class QcService : IQcService
         });
     }
 
+    /// <summary>
+    /// Records Manager CAPA corrective action sign-off and unlocks a locked analyzer run (BR-098).
+    /// Requires a non-empty operator name and at least 10 characters of corrective action notes.
+    /// </summary>
+    /// <param name="runId">QC run identifier.</param>
+    /// <param name="dto">CAPA sign-off payload.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>Updated <see cref="QcEvaluationResultDto"/> with IsLocked = false.</returns>
     public async Task<QcEvaluationResultDto> SignoffCorrectiveActionAsync(string runId, QcSignoffRequestDto dto, CancellationToken ct = default)
     {
+        await EnsureMongoLoadedAsync(ct);
         if (dto == null) throw new ArgumentNullException(nameof(dto));
         if (string.IsNullOrWhiteSpace(dto.OperatorName)) throw new ArgumentException("Họ tên nhân viên ký duyệt không được để trống.", nameof(dto));
-        if (string.IsNullOrWhiteSpace(dto.CorrectiveAction)) throw new ArgumentException("Ghi chú biện pháp khắc phục (Corrective action) không được để trống.", nameof(dto));
+        if (string.IsNullOrWhiteSpace(dto.CorrectiveAction) || dto.CorrectiveAction.Trim().Length < 10)
+        {
+            throw new ArgumentException("Ghi chú biện pháp khắc phục (CAPA) phải đạt tối thiểu 10 ký tự.", nameof(dto));
+        }
 
         QcRun? targetRun = null;
         foreach (var list in _runsByLot.Values)
