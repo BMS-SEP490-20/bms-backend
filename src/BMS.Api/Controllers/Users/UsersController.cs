@@ -201,6 +201,16 @@ public class UsersController : ControllerBase
             return NotFound(new { success = false, message = "Account not found." });
         }
 
+        int targetRoleId = GetIntSafe(doc, 0, "roleId", "RoleId");
+        if (targetRoleId == (int)BMS.Core.Entities.UserRole.Patient || targetRoleId == BMS.Core.Entities.User.LegacyPatientRoleId)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                success = false,
+                message = "Hồ sơ thông tin bệnh nhân được bảo mật — chỉ Bác sĩ mới được phép mở xem."
+            });
+        }
+
         return Ok(new { success = true, data = MapBsonToUserDto(doc) });
     }
 

@@ -25,9 +25,10 @@ public class PatientsController(
     IAuthorizationService authorization) : ControllerBase
 {
     /// <summary>
-    /// Searches and filters patient profiles by code, name, phone number, or CCCD/CMND (Admin / Manager / Doctor / Lab / Receptionist).
+    /// Searches and filters patient profiles by code, name, phone number, or CCCD/CMND.
+    /// Doctors receive full clinical profiles; Receptionists receive basic identity fields only for appointment booking.
     /// </summary>
-    [Authorize(Roles = RoleSets.ClinicalStaffOrReception)]
+    [Authorize(Roles = RoleNames.Doctor + "," + RoleNames.Receptionist)]
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<PatientInformationDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<PatientInformationDto>>> SearchPatients(
@@ -146,10 +147,10 @@ public class PatientsController(
 
     /// <summary>
     /// Retrieves detailed patient information by Patient ID, Patient Code, or CCCD/CMND (UC30).
-    /// Staff/Doctors/Receptionists can view any patient; Patients can only view their own profile.
+    /// Doctors can view full clinical profiles; Receptionists see basic identity fields only for booking; Patients can only view their own profile.
     /// </summary>
 
-    [Authorize(Roles = RoleSets.ClinicalStaffOrReception + "," + RoleNames.Patient)]
+    [Authorize(Roles = RoleSets.DoctorOrPatient + "," + RoleNames.Receptionist)]
     [HttpGet("{id}")]
     [ProducesResponseType(typeof(PatientInformationDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status403Forbidden)]
