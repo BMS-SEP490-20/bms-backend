@@ -153,28 +153,78 @@ public class QcService : IQcService
         return await Task.FromResult<QcLotDto?>(null);
     }
 
+    private const double MinTargetMean = 0.001;
+    private const double MaxTargetMean = 100_000.0;
+    private const double MinTargetSd = 0.0001;
+    private const double MaxCvRatio = 0.30;
+    private const double MinMeasuredValue = 0.001;
+    private const double MaxMeasuredValue = 100_000.0;
+    private const double MaxPlausibleAbsZScore = 10.0;
+
+    /// <summary>
+    /// Creates a new internal quality control (IQC) lot after validating clinical statistical bounds
+    /// (positive finite Mean/SD, CV &le; 30% so Mean - 3SD &gt; 0, valid level 1..3, future expiry, and unique lot number).
+    /// </summary>
+    /// <param name="dto">QC lot creation payload.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The created <see cref="QcLotDto"/>.</returns>
     public async Task<QcLotDto> CreateLotAsync(CreateQcLotDto dto, CancellationToken ct = default)
     {
+        await EnsureMongoLoadedAsync(ct);
         if (dto == null) throw new ArgumentNullException(nameof(dto));
         if (string.IsNullOrWhiteSpace(dto.LotNumber)) throw new ArgumentException("Mã số lô (Lot Number) không được để trống.", nameof(dto));
         if (string.IsNullOrWhiteSpace(dto.AnalyteName)) throw new ArgumentException("Tên chỉ số xét nghiệm (Analyte) không được để trống.", nameof(dto));
-        if (dto.TargetMean <= 0) throw new ArgumentException("Giá trị trung bình đích (Target Mean) phải lớn hơn 0.", nameof(dto));
-        if (dto.TargetStandardDeviation <= 0) throw new ArgumentException("Độ lệch chuẩn đích (Target SD) phải lớn hơn 0.", nameof(dto));
-        if (dto.TargetStandardDeviation >= dto.TargetMean) throw new ArgumentException("Độ lệch chuẩn đích (Target SD) phải nhỏ hơn giá trị trung bình đích (Target Mean).", nameof(dto));
+        if (string.IsNullOrWhiteSpace(dto.Unit)) throw new ArgumentException("Đơn vị đo (Unit) không được để trống.", nameof(dto));
+        if (dto.Level < 1 || dto.Level > 3) throw new ArgumentException("Mức kiểm chuẩn (Level) phải nằm trong khoảng 1 đến 3.", nameof(dto));
+
+        if (!double.IsFinite(dto.TargetMean) || dto.TargetMean < MinTargetMean || dto.TargetMean > MaxTargetMean)
+        {
+            throw new ArgumentException($"Giá trị trung bình đích (Target Mean) phải nằm trong khoảng {MinTargetMean} đến {MaxTargetMean:N0}.", nameof(dto));
+        }
+
+        if (!double.IsFinite(dto.TargetStandardDeviation) || dto.TargetStandardDeviation < MinTargetSd)
+        {
+            throw new ArgumentException($"Độ lệch chuẩn đích (Target SD) phải lớn hơn hoặc bằng {MinTargetSd}.", nameof(dto));
+        }
+
+        double maxAllowedSd = Math.Round(dto.TargetMean * MaxCvRatio, 4);
+        if (dto.TargetStandardDeviation > maxAllowedSd)
+        {
+            throw new ArgumentException($"Độ lệch chuẩn đích (Target SD) không được vượt quá 30% Target Mean (tối đa {maxAllowedSd}) để đảm bảo dải ±3SD hợp lệ về mặt sinh học.", nameof(dto));
+        }
+
+        if (dto.ExpirationDate != default && dto.ExpirationDate.Date <= DateTime.UtcNow.Date)
+        {
+            throw new ArgumentException("Hạn sử dụng lô QC phải lớn hơn ngày hiện tại.", nameof(dto));
+        }
+
+        string normalizedLotNumber = dto.LotNumber.Trim().ToUpper();
+        string normalizedAnalyte = dto.AnalyteName.Trim();
+        string normalizedInstrument = (dto.InstrumentId ?? string.Empty).Trim();
+
+        bool duplicateExists = _lots.Values.Any(l =>
+            string.Equals(l.LotNumber, normalizedLotNumber, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(l.AnalyteName, normalizedAnalyte, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(l.InstrumentId, normalizedInstrument, StringComparison.OrdinalIgnoreCase));
+
+        if (duplicateExists)
+        {
+            throw new ArgumentException($"Mã lô QC '{normalizedLotNumber}' cho chỉ số '{normalizedAnalyte}' đã tồn tại.", nameof(dto));
+        }
 
         var lot = new QcLot
         {
             Id = $"LOT-{Guid.NewGuid().ToString("N")[..8].ToUpper()}",
-            LotNumber = dto.LotNumber.Trim().ToUpper(),
-            ControlName = dto.ControlName.Trim(),
-            AnalyteName = dto.AnalyteName.Trim(),
-            InstrumentId = dto.InstrumentId.Trim(),
-            Manufacturer = dto.Manufacturer.Trim(),
+            LotNumber = normalizedLotNumber,
+            ControlName = (dto.ControlName ?? string.Empty).Trim(),
+            AnalyteName = normalizedAnalyte,
+            InstrumentId = normalizedInstrument,
+            Manufacturer = (dto.Manufacturer ?? string.Empty).Trim(),
             Level = dto.Level,
             TargetMean = Math.Round(dto.TargetMean, 3),
             TargetStandardDeviation = Math.Round(dto.TargetStandardDeviation, 3),
             Unit = dto.Unit.Trim(),
-            ExpirationDate = dto.ExpirationDate,
+            ExpirationDate = dto.ExpirationDate == default ? DateTime.UtcNow.AddMonths(12) : dto.ExpirationDate,
             IsActive = true,
             CreatedDate = DateTime.UtcNow,
             CreatedBy = dto.CreatedBy ?? "KTV Trưởng Lab"
@@ -220,6 +270,13 @@ public class QcService : IQcService
         return await Task.FromResult(lot.IsActive);
     }
 
+    /// <summary>
+    /// Records an analytical IQC measurement run, validates analytical plausibility bounds (&le; &plusmn;10 SD),
+    /// and evaluates Westgard multi-rules (1_2s, 1_3s, 2_2s, R_4s, 4_1s, 10_x).
+    /// </summary>
+    /// <param name="dto">QC run measurement payload.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>Evaluation result including Z-score, violated Westgard rules, and analyzer lock state.</returns>
     public async Task<QcEvaluationResultDto> RecordRunAsync(RecordQcRunDto dto, CancellationToken ct = default)
     {
         await EnsureMongoLoadedAsync(ct);
@@ -232,9 +289,9 @@ public class QcService : IQcService
             throw new KeyNotFoundException($"Không tìm thấy lô QC với mã '{dto.LotId}'.");
         }
 
-        if (!double.IsFinite(dto.MeasuredValue) || dto.MeasuredValue <= 0)
+        if (!double.IsFinite(dto.MeasuredValue) || dto.MeasuredValue < MinMeasuredValue || dto.MeasuredValue > MaxMeasuredValue)
         {
-            throw new ArgumentException("Giá trị đo nội kiểm QC phải là số dương hợp lệ (> 0).", nameof(dto));
+            throw new ArgumentException($"Giá trị đo nội kiểm QC phải nằm trong khoảng {MinMeasuredValue} đến {MaxMeasuredValue:N0}.", nameof(dto));
         }
 
         if (!lot.IsActive)
@@ -256,6 +313,14 @@ public class QcService : IQcService
         int nextRunNumber = runList.Count > 0 ? runList.Max(r => r.RunNumber) + 1 : 1;
 
         double zScore = Math.Round((dto.MeasuredValue - lot.TargetMean) / lot.TargetStandardDeviation, 2);
+        if (Math.Abs(zScore) > MaxPlausibleAbsZScore)
+        {
+            double minPlausible = Math.Round(Math.Max(MinMeasuredValue, lot.TargetMean - MaxPlausibleAbsZScore * lot.TargetStandardDeviation), 3);
+            double maxPlausible = Math.Round(Math.Min(MaxMeasuredValue, lot.TargetMean + MaxPlausibleAbsZScore * lot.TargetStandardDeviation), 3);
+            throw new ArgumentException(
+                $"Giá trị đo ({dto.MeasuredValue} {lot.Unit}, Z = {zScore}s) vượt ngưỡng hợp lý ±{MaxPlausibleAbsZScore} SD ({minPlausible} – {maxPlausible} {lot.Unit}). Vui lòng kiểm tra lại lỗi nhập liệu hoặc dấu thập phân.",
+                nameof(dto));
+        }
 
         var recentRuns = runList.OrderBy(r => r.RunNumber).ToList();
 
