@@ -153,6 +153,10 @@ public class QualityControlController : ControllerBase
         {
             return BadRequest(new { success = false, message = ex.Message });
         }
+        catch (InvalidOperationException ex)
+        {
+            return BadRequest(new { success = false, message = ex.Message });
+        }
     }
 
     /// <summary>
@@ -199,6 +203,10 @@ public class QualityControlController : ControllerBase
             return NotFound(new { success = false, message = ex.Message });
         }
         catch (ArgumentException ex)
+        {
+            return BadRequest(new { success = false, message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
         {
             return BadRequest(new { success = false, message = ex.Message });
         }
