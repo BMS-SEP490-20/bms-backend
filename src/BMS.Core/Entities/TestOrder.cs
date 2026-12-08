@@ -151,6 +151,17 @@ public class TestOrder
     [BsonIgnoreIfNull]
     public DateTime? PaidAt { get; set; }
 
+    [BsonElement("is_additional")]
+    public bool IsAdditional { get; set; }
+
+    [BsonElement("parent_order_id")]
+    [BsonIgnoreIfNull]
+    public string? ParentOrderId { get; set; }
+
+    [BsonElement("invoice_id")]
+    [BsonIgnoreIfNull]
+    public string? InvoiceId { get; set; }
+
     [BsonElement("status_changed_by")]
     [BsonIgnoreIfNull]
     public string? StatusChangedBy { get; set; }

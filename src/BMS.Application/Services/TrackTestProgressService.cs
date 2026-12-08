@@ -697,6 +697,7 @@ public class TrackTestProgressService : ITrackTestProgressService
 
         var isRejected = sample?.Status == SampleStatus.Rejected || (!string.IsNullOrEmpty(sample?.RejectionReason));
         var isRerun = !string.IsNullOrEmpty(sample?.RerunReason) || sample?.Status == SampleStatus.RerunRequested;
+        var requiresPayment = order != null && order.IsAdditional && !TestOrderStatusRules.CanCollectSample(order) && order.Status != TestOrderStatus.Cancelled;
 
         var steps = new List<TrackingStepDto>();
 
@@ -704,10 +705,12 @@ public class TrackTestProgressService : ITrackTestProgressService
         {
             StepNumber = 1,
             StepCode = "REGISTERED",
-            Title = "Tiếp Nhận & Đăng Ký Chỉ Định",
-            Description = "Hồ sơ xét nghiệm đã được tạo và chỉ định bởi Bác sĩ lâm sàng.",
-            Status = TrackingStepStatus.Completed,
-            StatusText = "Đã hoàn thành",
+            Title = order?.IsAdditional == true ? "Chỉ Định Xét Nghiệm Bổ Sung" : "Tiếp Nhận & Đăng Ký Chỉ Định",
+            Description = requiresPayment
+                ? "Bác sĩ đã chỉ định thêm xét nghiệm. Vui lòng hoàn tất thanh toán bổ sung (VietQR hoặc tại quầy) để Phòng Lab tiếp nhận lấy mẫu."
+                : "Hồ sơ xét nghiệm đã được tạo và chỉ định bởi Bác sĩ lâm sàng.",
+            Status = requiresPayment ? TrackingStepStatus.Warning : TrackingStepStatus.Completed,
+            StatusText = requiresPayment ? "Chờ thanh toán bổ sung" : "Đã hoàn thành",
             Timestamp = orderedAt,
             HandlerName = handlers.Step1Handler,
             Department = "Phòng Khám Lâm Sàng"
@@ -720,8 +723,8 @@ public class TrackTestProgressService : ITrackTestProgressService
             StepCode = "SAMPLE_COLLECTED",
             Title = "Lấy Mẫu Máu & Dán Barcode",
             Description = "Điều dưỡng thực hiện lấy mẫu vô trùng và dán tem mã vạch Barcode Code 128.",
-            Status = step2Done ? TrackingStepStatus.Completed : TrackingStepStatus.InProgress,
-            StatusText = step2Done ? "Đã lấy mẫu" : "Đang chờ lấy mẫu",
+            Status = step2Done ? TrackingStepStatus.Completed : (requiresPayment ? TrackingStepStatus.Pending : TrackingStepStatus.InProgress),
+            StatusText = step2Done ? "Đã lấy mẫu" : (requiresPayment ? "Chờ hoàn tất thanh toán" : "Đang chờ lấy mẫu"),
             Timestamp = step2Done ? (sample?.CollectedAt ?? orderedAt.AddMinutes(15)) : null,
             HandlerName = step2Done ? handlers.Step2Handler : null,
             Department = "Phòng Lấy Mẫu Bệnh Phẩm"
@@ -884,6 +887,11 @@ public class TrackTestProgressService : ITrackTestProgressService
             currentStepNum = 3;
             currentStepName = "Mẫu Đang Vận Chuyển Đến Lab";
         }
+        else if (requiresPayment)
+        {
+            currentStepNum = 1;
+            currentStepName = "Chờ Thanh Toán Bổ Sung";
+        }
         else
         {
             currentStepNum = 2;
@@ -895,6 +903,12 @@ public class TrackTestProgressService : ITrackTestProgressService
         return new TrackProgressResponse
         {
             OrderNumber = orderNumber,
+            OrderId = order?.Id,
+            AppointmentId = order?.AppointmentId,
+            IsAdditional = order?.IsAdditional ?? false,
+            OrderStatus = order?.Status.ToString(),
+            RequiresPayment = requiresPayment,
+            TotalAmount = order?.TotalAmount ?? 0m,
             Barcode = sample?.Barcode ?? orderNumber,
             ResultCode = string.IsNullOrWhiteSpace(result?.ResultCode) ? null : result!.ResultCode,
             PatientId = patientId,
@@ -903,7 +917,7 @@ public class TrackTestProgressService : ITrackTestProgressService
             PatientAge = resolvedAge ?? 0,
             Priority = priority,
             TestPackageNames = packages,
-            OverallStatus = isRejected ? "Rejected" : (step6Done ? "Completed" : "Processing"),
+            OverallStatus = isRejected ? "Rejected" : (requiresPayment ? "AwaitingPayment" : (step6Done ? "Completed" : "Processing")),
             CurrentStepNumber = currentStepNum,
             CurrentStepName = currentStepName,
             OrderedAt = orderedAt,

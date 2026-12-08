@@ -338,16 +338,51 @@ public class LabQueueService : ILabQueueService
                 .Find(Builders<BsonDocument>.Filter.Or(
                     Builders<BsonDocument>.Filter.Eq("_id", appointmentId),
                     Builders<BsonDocument>.Filter.Eq("order_id", appointmentId),
-                    Builders<BsonDocument>.Filter.Eq("appointment_id", appointmentId)))
+                    Builders<BsonDocument>.Filter.Eq("order_number", appointmentId)))
                 .FirstOrDefaultAsync(ct);
 
-            if (orderDoc != null && orderDoc.TryGetValue("created_at", out var ordCreatedVal) && ordCreatedVal.IsValidDateTime)
+            if (orderDoc == null)
             {
-                var ordCreatedUtc = ordCreatedVal.ToUniversalTime();
-                if (collectedAt < ordCreatedUtc.AddMinutes(-5))
+                orderDoc = await TestOrdersCol
+                    .Find(Builders<BsonDocument>.Filter.And(
+                        Builders<BsonDocument>.Filter.Eq("appointment_id", appointmentId),
+                        Builders<BsonDocument>.Filter.Ne("is_additional", true)))
+                    .FirstOrDefaultAsync(ct);
+            }
+
+            if (orderDoc != null)
+            {
+                var isAdditional = orderDoc.TryGetValue("is_additional", out var addVal) && addVal.IsBoolean && addVal.AsBoolean;
+                if (isAdditional)
                 {
-                    throw new InvalidSampleTimestampException(
-                        $"Thời điểm lấy mẫu ({collectedAt:yyyy-MM-dd HH:mm:ss} UTC) không hợp lý so với thời điểm tạo đơn xét nghiệm ({ordCreatedUtc:yyyy-MM-dd HH:mm:ss} UTC).");
+                    var deferred = orderDoc.TryGetValue("payment_deferred", out var defVal) && defVal.IsBoolean && defVal.AsBoolean;
+                    var hasPaidAt = orderDoc.TryGetValue("paid_at", out var paidVal) && !paidVal.IsBsonNull;
+                    var rawStatus = orderDoc.TryGetValue("status", out var stVal) && !stVal.IsBsonNull ? stVal.ToString() : string.Empty;
+                    var paidByStatus = string.Equals(rawStatus, "PaidPendingSample", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(rawStatus, "8", StringComparison.Ordinal)
+                        || string.Equals(rawStatus, "SampleCollected", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(rawStatus, "3", StringComparison.Ordinal)
+                        || string.Equals(rawStatus, "InAnalysis", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(rawStatus, "4", StringComparison.Ordinal)
+                        || string.Equals(rawStatus, "Completed", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(rawStatus, "5", StringComparison.Ordinal);
+
+                    if (!hasPaidAt && !paidByStatus && !deferred)
+                    {
+                        throw new ConflictStateException(
+                            "ORDER_NOT_PAID",
+                            "Chỉ định bổ sung chưa được thanh toán. Vui lòng hoàn tất thanh toán trước khi lấy mẫu bệnh phẩm.");
+                    }
+                }
+
+                if (orderDoc.TryGetValue("created_at", out var ordCreatedVal) && ordCreatedVal.IsValidDateTime)
+                {
+                    var ordCreatedUtc = ordCreatedVal.ToUniversalTime();
+                    if (collectedAt < ordCreatedUtc.AddMinutes(-5))
+                    {
+                        throw new InvalidSampleTimestampException(
+                            $"Thời điểm lấy mẫu ({collectedAt:yyyy-MM-dd HH:mm:ss} UTC) không hợp lý so với thời điểm tạo đơn xét nghiệm ({ordCreatedUtc:yyyy-MM-dd HH:mm:ss} UTC).");
+                    }
                 }
             }
         }
