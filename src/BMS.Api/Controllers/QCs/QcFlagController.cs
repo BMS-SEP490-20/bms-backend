@@ -89,12 +89,20 @@ namespace BMS.Api.Controllers.QCs
             if (!ModelState.IsValid)
                 return BadRequest(ModelState);
 
-            var created = await _service.CreateAsync(dto, ct);
-            return StatusCode(201, new
+            try
             {
-                message = "QC flag created successfully.",
-                data = created
-            });
+                var created = await _service.CreateAsync(dto, ct);
+                return StatusCode(201, new
+                {
+                    success = true,
+                    message = "QC flag created successfully.",
+                    data = created
+                });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { success = false, message = ex.Message });
+            }
         }
 
         /// <summary>
@@ -105,17 +113,25 @@ namespace BMS.Api.Controllers.QCs
         public async Task<IActionResult> Update(string id, [FromBody] UpdateQcFlagDto dto, CancellationToken ct)
         {
             if (dto == null)
-                return BadRequest(new { message = "Payload cannot be null." });
+                return BadRequest(new { success = false, message = "Payload cannot be null." });
 
-            var updated = await _service.UpdateAsync(id, dto, ct);
-            if (updated == null)
-                return NotFound(new { message = $"QC flag '{id}' not found." });
-
-            return Ok(new
+            try
             {
-                message = "QC flag updated successfully.",
-                data = updated
-            });
+                var updated = await _service.UpdateAsync(id, dto, ct);
+                if (updated == null)
+                    return NotFound(new { success = false, message = $"QC flag '{id}' not found." });
+
+                return Ok(new
+                {
+                    success = true,
+                    message = "QC flag updated successfully.",
+                    data = updated
+                });
+            }
+            catch (ArgumentException ex)
+            {
+                return BadRequest(new { success = false, message = ex.Message });
+            }
         }
 
         /// <summary>
