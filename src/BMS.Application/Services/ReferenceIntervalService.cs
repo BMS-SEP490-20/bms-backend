@@ -90,7 +90,7 @@ public class ReferenceIntervalService : IReferenceIntervalService
         var lowerLimit = dto.LowerLimit ?? dto.NormalMin;
         var upperLimit = dto.UpperLimit ?? dto.NormalMax;
 
-        var validation = ValidateIntervalBounds(dto.AgeMin, dto.AgeMax, lowerLimit, upperLimit, dto.PanicLow, dto.PanicHigh);
+        var validation = ValidateIntervalBounds(dto.AgeMin, dto.AgeMax, dto.AgeUnit, lowerLimit, upperLimit, dto.PanicLow, dto.PanicHigh, dto.NormalText);
         if (!validation.IsValid)
         {
             return (false, validation.Message, null);
@@ -227,7 +227,7 @@ public class ReferenceIntervalService : IReferenceIntervalService
         var lowerLimit = dto.LowerLimit ?? dto.NormalMin;
         var upperLimit = dto.UpperLimit ?? dto.NormalMax;
 
-        var validation = ValidateIntervalBounds(dto.AgeMin, dto.AgeMax, lowerLimit, upperLimit, dto.PanicLow, dto.PanicHigh);
+        var validation = ValidateIntervalBounds(dto.AgeMin, dto.AgeMax, dto.AgeUnit, lowerLimit, upperLimit, dto.PanicLow, dto.PanicHigh, dto.NormalText);
         if (!validation.IsValid)
         {
             return (false, validation.Message, null);
@@ -516,10 +516,12 @@ public class ReferenceIntervalService : IReferenceIntervalService
     private static (bool IsValid, string Message) ValidateIntervalBounds(
         double ageMin,
         double ageMax,
+        string? ageUnit,
         double? normalMin,
         double? normalMax,
         double? panicLow,
-        double? panicHigh)
+        double? panicHigh,
+        string? normalText)
     {
         if (!double.IsFinite(ageMin) || !double.IsFinite(ageMax) || ageMin < 0 || ageMax < 0)
         {
@@ -531,12 +533,26 @@ public class ReferenceIntervalService : IReferenceIntervalService
             return (false, $"Tuổi tối thiểu ({ageMin}) không được lớn hơn tuổi tối đa ({ageMax}).");
         }
 
+        var normalizedAgeUnit = (ageUnit ?? "Years").Trim();
+        double maxAgeByUnit = normalizedAgeUnit.Equals("Days", StringComparison.OrdinalIgnoreCase) ? 43800
+            : normalizedAgeUnit.Equals("Months", StringComparison.OrdinalIgnoreCase) ? 1440
+            : 120;
+        if (ageMax > maxAgeByUnit)
+        {
+            return (false, $"Tuổi tối đa ({ageMax} {normalizedAgeUnit}) không được vượt quá {maxAgeByUnit} {normalizedAgeUnit} (tương đương 120 năm).");
+        }
+
         if ((normalMin.HasValue && (!double.IsFinite(normalMin.Value) || normalMin.Value < 0)) ||
             (normalMax.HasValue && (!double.IsFinite(normalMax.Value) || normalMax.Value < 0)) ||
             (panicLow.HasValue && (!double.IsFinite(panicLow.Value) || panicLow.Value < 0)) ||
             (panicHigh.HasValue && (!double.IsFinite(panicHigh.Value) || panicHigh.Value < 0)))
         {
             return (false, "Các cận tham chiếu sinh học và ngưỡng Panic không được nhận số âm.");
+        }
+
+        if (!normalMin.HasValue && !normalMax.HasValue && string.IsNullOrWhiteSpace(normalText))
+        {
+            return (false, "Vui lòng cung cấp ít nhất một giới hạn bình thường (NormalMin hoặc NormalMax).");
         }
 
         if (normalMin.HasValue && normalMax.HasValue && normalMin.Value >= normalMax.Value)
@@ -552,6 +568,11 @@ public class ReferenceIntervalService : IReferenceIntervalService
         if (panicHigh.HasValue && normalMax.HasValue && panicHigh.Value <= normalMax.Value)
         {
             return (false, $"Ngưỡng Panic nguy kịch trên ({panicHigh}) phải lớn hơn giới hạn trên bình thường ({normalMax}).");
+        }
+
+        if (panicLow.HasValue && panicHigh.HasValue && panicLow.Value >= panicHigh.Value)
+        {
+            return (false, $"Ngưỡng Panic nguy kịch dưới ({panicLow}) phải nhỏ hơn ngưỡng Panic nguy kịch trên ({panicHigh}).");
         }
 
         return (true, string.Empty);
