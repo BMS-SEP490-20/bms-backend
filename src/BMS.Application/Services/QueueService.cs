@@ -132,7 +132,7 @@ public class QueueService(
                 await notifications.CreateNotificationAsync(new CreateNotificationDto
                 {
                     UserId = ticket.PatientId,
-                    Role = RoleNames.Patient,
+                    Role = "Direct",
                     Title = $"Check-in thành công · Số {ticket.TicketNumber}",
                     Message = $"Lễ tân đã tiếp nhận hồ sơ và cấp số thứ tự {ticket.TicketNumber} cho bạn. Vui lòng theo dõi bảng gọi số.",
                     Type = "QueueCheckIn",
@@ -170,7 +170,7 @@ public class QueueService(
                         await notifications.CreateNotificationAsync(new CreateNotificationDto
                         {
                             UserId = claimed.PatientId,
-                            Role = RoleNames.Patient,
+                            Role = "Direct",
                             Title = $"Mời số {claimed.TicketNumber} vào khám",
                             Message = $"Bác sĩ / Quầy {claimed.CounterName} đang gọi số {claimed.TicketNumber}. Vui lòng di chuyển vào phòng.",
                             Type = "QueueCalled",
@@ -212,7 +212,7 @@ public class QueueService(
                 await notifications.CreateNotificationAsync(new CreateNotificationDto
                 {
                     UserId = updated.PatientId,
-                    Role = RoleNames.Patient,
+                    Role = "Direct",
                     Title = $"Mời số {updated.TicketNumber} vào khám",
                     Message = $"Bác sĩ / Quầy {updated.CounterName ?? counterName} đang gọi số {updated.TicketNumber}. Vui lòng di chuyển vào phòng.",
                     Type = "QueueCalled",

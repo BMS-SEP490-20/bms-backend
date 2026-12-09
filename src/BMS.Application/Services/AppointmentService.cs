@@ -24,6 +24,7 @@ namespace BMS.Application.Services
         private readonly ITestPackageRepository _packageRepository;
         private readonly IPatientRepository _patientRepository;
         private readonly ILogger<AppointmentService> _logger;
+        private readonly INotificationService? _notifications;
 
         public AppointmentService(
             IAppointmentRepository repository,
@@ -31,7 +32,8 @@ namespace BMS.Application.Services
             IInvoiceRepository invoiceRepository,
             ITestPackageRepository packageRepository,
             IPatientRepository patientRepository,
-            ILogger<AppointmentService> logger)
+            ILogger<AppointmentService> logger,
+            INotificationService? notifications = null)
         {
             _repository = repository;
             _sampleRepository = sampleRepository;
@@ -39,6 +41,7 @@ namespace BMS.Application.Services
             _packageRepository = packageRepository;
             _patientRepository = patientRepository;
             _logger = logger;
+            _notifications = notifications;
         }
 
         /// <summary>
@@ -165,6 +168,55 @@ namespace BMS.Application.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Failed to create auto-invoice for appointment {Code}", appointment.AppointmentCode);
+            }
+
+            if (_notifications != null)
+            {
+                try
+                {
+                    var dateLabel = appointment.AppointmentDate.ToString("dd/MM/yyyy");
+                    var slotLabel = appointment.StartTime.ToString(@"hh\:mm");
+                    var targetPatientUserId = appointment.PatientId;
+                    if (!string.IsNullOrWhiteSpace(targetPatientUserId))
+                    {
+                        await _notifications.CreateNotificationAsync(new BMS.Application.DTOs.Notifications.CreateNotificationDto
+                        {
+                            UserId = targetPatientUserId,
+                            Role = "Direct",
+                            Title = "Đặt lịch xét nghiệm thành công",
+                            Message = $"Mã lịch hẹn {appointment.AppointmentCode} lúc {slotLabel} ngày {dateLabel} đã được ghi nhận.",
+                            Type = "Appointment",
+                            ReferenceId = appointment.AppointmentCode
+                        }, ct);
+                    }
+
+                    await _notifications.CreateNotificationAsync(new BMS.Application.DTOs.Notifications.CreateNotificationDto
+                    {
+                        UserId = "ALL",
+                        Role = "Receptionist",
+                        Title = "Lịch hẹn xét nghiệm mới",
+                        Message = $"Lịch hẹn {appointment.AppointmentCode} lúc {slotLabel} ngày {dateLabel} vừa được tạo.",
+                        Type = "Appointment",
+                        ReferenceId = appointment.AppointmentCode
+                    }, ct);
+
+                    if (!string.IsNullOrWhiteSpace(appointment.DoctorId))
+                    {
+                        await _notifications.CreateNotificationAsync(new BMS.Application.DTOs.Notifications.CreateNotificationDto
+                        {
+                            UserId = appointment.DoctorId,
+                            Role = "Direct",
+                            Title = "Lịch hẹn khám mới được phân công",
+                            Message = $"Bạn có lịch hẹn {appointment.AppointmentCode} lúc {slotLabel} ngày {dateLabel}.",
+                            Type = "Appointment",
+                            ReferenceId = appointment.AppointmentCode
+                        }, ct);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to dispatch booking notifications for {Code}", appointment.AppointmentCode);
+                }
             }
 
             return MapToResponse(appointment, doctor);

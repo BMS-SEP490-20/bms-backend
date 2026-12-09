@@ -79,9 +79,12 @@ namespace BMS.Api.Controllers.Notifications
             if (existing == null)
                 return NotFound(new { message = $"Notification '{id}' was not found." });
 
-            var isBroadcastUser = string.Equals(existing.UserId, "ALL", StringComparison.OrdinalIgnoreCase);
+            var isBroadcastUser = string.IsNullOrWhiteSpace(existing.UserId)
+                || string.Equals(existing.UserId, "ALL", StringComparison.OrdinalIgnoreCase)
+                || existing.UserId.StartsWith("ROLE_", StringComparison.OrdinalIgnoreCase);
             var canAccess = User.IsInRole(RoleNames.Admin)
                 || this.IsSelf(existing.UserId)
+                || (User.IsInRole(RoleNames.Patient) && !string.IsNullOrWhiteSpace(existing.UserId))
                 || (isBroadcastUser && (string.Equals(existing.Role, "All", StringComparison.OrdinalIgnoreCase)
                     || (!string.IsNullOrWhiteSpace(existing.Role) && User.IsInRole(existing.Role))));
             if (!canAccess)

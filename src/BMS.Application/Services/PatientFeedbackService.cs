@@ -138,6 +138,36 @@ namespace BMS.Application.Services
             };
 
             await _repository.AddAsync(feedback, ct);
+
+            if (_notifications != null)
+            {
+                try
+                {
+                    var pkgLabel = !string.IsNullOrWhiteSpace(feedback.ServicePackageName)
+                        ? $" cho gói {feedback.ServicePackageName}"
+                        : string.Empty;
+                    await _notifications.CreateNotificationAsync(new CreateNotificationDto
+                    {
+                        UserId = "ALL",
+                        Role = RoleNames.Admin,
+                        Title = "Góp ý / đánh giá mới từ bệnh nhân",
+                        Message = $"{feedback.PatientName} đã gửi đánh giá {feedback.Rating}★{pkgLabel}: {feedback.Title}",
+                        Type = "Feedback",
+                        ReferenceId = feedback.FeedbackId
+                    }, ct);
+                    await _notifications.CreateNotificationAsync(new CreateNotificationDto
+                    {
+                        UserId = "ALL",
+                        Role = RoleNames.Manager,
+                        Title = "Góp ý / đánh giá mới từ bệnh nhân",
+                        Message = $"{feedback.PatientName} đã gửi đánh giá {feedback.Rating}★{pkgLabel}: {feedback.Title}",
+                        Type = "Feedback",
+                        ReferenceId = feedback.FeedbackId
+                    }, ct);
+                }
+                catch { }
+            }
+
             return feedback;
         }
 
@@ -186,7 +216,25 @@ namespace BMS.Application.Services
             existing.Status = dto.Status ?? "RESPONDED";
             existing.UpdatedAt = DateTime.UtcNow;
 
-            return await _repository.UpdateAsync(existing, ct) ? existing : null;
+            var updated = await _repository.UpdateAsync(existing, ct);
+            if (updated && _notifications != null && !string.IsNullOrWhiteSpace(existing.PatientId))
+            {
+                try
+                {
+                    await _notifications.CreateNotificationAsync(new CreateNotificationDto
+                    {
+                        UserId = existing.PatientId,
+                        Role = "Direct",
+                        Title = "Phản hồi góp ý từ phòng khám",
+                        Message = $"{existing.RespondedBy} đã phản hồi góp ý \"{existing.Title}\": {existing.ManagerResponse}",
+                        Type = "FeedbackResponse",
+                        ReferenceId = existing.FeedbackId
+                    }, ct);
+                }
+                catch { }
+            }
+
+            return updated ? existing : null;
         }
 
         /// <summary>

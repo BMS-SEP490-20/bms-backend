@@ -167,7 +167,7 @@ public class PatientReceptionService : IPatientReceptionService
                 await _notificationService.CreateNotificationAsync(new CreateNotificationDto
                 {
                     UserId = dto.PatientId,
-                    Role = RoleNames.Patient,
+                    Role = "Direct",
                     Title = $"Mời số {dto.QueueNumberFormatted} vào phòng khám",
                     Message = $"{docLabel} đang gọi số {dto.QueueNumberFormatted} tại phòng {roomId}. Vui lòng vào phòng khám.",
                     Type = "QueueCalled",
@@ -292,7 +292,7 @@ public class PatientReceptionService : IPatientReceptionService
                 await _notificationService.CreateNotificationAsync(new CreateNotificationDto
                 {
                     UserId = apt.PatientId,
-                    Role = RoleNames.Patient,
+                    Role = "Direct",
                     Title = "Hoàn tất lượt khám",
                     Message = $"Lượt khám {apt.AppointmentCode ?? apt.Id} của bạn đã hoàn tất.",
                     Type = "AppointmentCompleted",
