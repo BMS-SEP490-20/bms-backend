@@ -6,8 +6,13 @@ using BMS.Core.Entities;
 namespace BMS.Application.Services;
 
 /// <summary>
-/// Implementation of <see cref="ITestPackageService"/> – UC01 View Service Catalog &amp; Search Test Packages.
+/// Application service implementation of <see cref="ITestPackageService"/> supporting
+/// UC01 (View Service Catalog) and UC20 (Search Test Packages).
 /// </summary>
+/// <remarks>
+/// Coordinates package queries with batch-loaded test criteria summaries so catalog views
+/// avoid N+1 database round-trips while enforcing safe pagination and sort whitelisting.
+/// </remarks>
 public class TestPackageService : ITestPackageService
 {
     private static readonly HashSet<string> AllowedSortFields = new(StringComparer.OrdinalIgnoreCase)
@@ -15,12 +20,21 @@ public class TestPackageService : ITestPackageService
 
     private readonly ITestPackageRepository _repository;
 
+    /// <summary>
+    /// Initializes a new instance of <see cref="TestPackageService"/>.
+    /// </summary>
+    /// <param name="repository">Repository providing read access to test packages and their criteria.</param>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="repository"/> is <see langword="null"/>.</exception>
     public TestPackageService(ITestPackageRepository repository)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Always returns the complete distinct category list from all active packages so the
+    /// client filter bar remains populated even when an active search or category filter narrows results.
+    /// </remarks>
     public async Task<ServiceCatalogResponseDto> GetServiceCatalogAsync(
         string? category = null,
         string? search = null,
@@ -91,10 +105,18 @@ public class TestPackageService : ITestPackageService
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Delegates to <see cref="GetByIdAsync(string, bool, CancellationToken)"/> with <c>includeInactive = false</c>
+    /// for public/patient catalog detail lookups.
+    /// </remarks>
     public Task<TestPackageDto?> GetByIdAsync(string id, CancellationToken cancellationToken = default)
         => GetByIdAsync(id, includeInactive: false, cancellationToken);
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Accepts either the MongoDB document identifier or the business <c>PackageCode</c>.
+    /// Returns <see langword="null"/> for blank identifiers or when no matching package is found.
+    /// </remarks>
     public async Task<TestPackageDto?> GetByIdAsync(
         string id,
         bool includeInactive,
@@ -111,6 +133,13 @@ public class TestPackageService : ITestPackageService
         return MapToDto(entity, criteriaMap);
     }
 
+    /// <summary>
+    /// Projects a <see cref="TestPackage"/> domain entity and its pre-fetched criteria lookup
+    /// into an immutable-style <see cref="TestPackageDto"/> payload for API responses.
+    /// </summary>
+    /// <param name="entity">Domain entity retrieved from the catalog repository.</param>
+    /// <param name="criteriaMap">Dictionary mapping package IDs to their ordered test criteria summaries.</param>
+    /// <returns>A populated <see cref="TestPackageDto"/> with an empty criteria list if none are mapped.</returns>
     private static TestPackageDto MapToDto(
         TestPackage entity,
         IReadOnlyDictionary<string, IReadOnlyList<TestPackageCriterionSummaryDto>> criteriaMap)
