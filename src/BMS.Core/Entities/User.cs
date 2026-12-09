@@ -2,6 +2,7 @@ using System.ComponentModel;
 using MongoDB.Bson;
 using MongoDB.Bson.Serialization;
 using MongoDB.Bson.Serialization.Attributes;
+using BMS.Core.Serialization;
 
 namespace BMS.Core.Entities;
 
@@ -63,6 +64,7 @@ public class User : ISupportInitialize
     public string? IdentityCardNumber { get; set; }
 
     [BsonElement("dateOfBirth")]
+    [BsonSerializer(typeof(FlexibleNullableDateTimeSerializer))]
     public DateTime? DateOfBirth { get; set; }
 
     [BsonElement("gender")]
