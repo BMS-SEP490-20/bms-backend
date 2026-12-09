@@ -13,6 +13,14 @@ using System.Threading.Tasks;
 
 namespace BMS.Application.Services
 {
+    /// <summary>
+    /// Application service implementing <see cref="IAppointmentService"/> for appointment booking,
+    /// shift-based slot availability calculation, role-scoped filtering, and lifecycle CRUD (UC21–UC23).
+    /// </summary>
+    /// <remarks>
+    /// Enforces Vietnam clinic time (<c>UTC+7</c>) lead-time validation, 30-minute default slot windows,
+    /// per-slot and per-shift capacity caps, and automatic invoice/notification orchestration.
+    /// </remarks>
     public class AppointmentService : IAppointmentService
     {
         private const int DefaultSlotDurationMinutes = 30;
@@ -26,6 +34,16 @@ namespace BMS.Application.Services
         private readonly ILogger<AppointmentService> _logger;
         private readonly INotificationService? _notifications;
 
+        /// <summary>
+        /// Initializes a new instance of <see cref="AppointmentService"/> with its required repositories and optional notification dispatcher.
+        /// </summary>
+        /// <param name="repository">Repository for appointments, doctor shifts, and doctor directory lookups.</param>
+        /// <param name="sampleRepository">Repository for checking sample records linked to appointments.</param>
+        /// <param name="invoiceRepository">Repository for generating or querying appointment billing invoices.</param>
+        /// <param name="packageRepository">Repository for resolving test package names and pricing.</param>
+        /// <param name="patientRepository">Repository for enriching appointment views with patient demographics.</param>
+        /// <param name="logger">Structured logger for appointment lifecycle events.</param>
+        /// <param name="notifications">Optional notification service for booking/status alerts.</param>
         public AppointmentService(
             IAppointmentRepository repository,
             ISampleRepository sampleRepository,
@@ -222,6 +240,12 @@ namespace BMS.Application.Services
             return MapToResponse(appointment, doctor);
         }
 
+        /// <inheritdoc />
+        /// <remarks>
+        /// Expands each active doctor shift into 30-minute slots, subtracts existing bookings per slot,
+        /// and zeroes out remaining capacity for past dates, expired slots on the current Vietnam clinic day,
+        /// or when the doctor's aggregate daily shift cap has been reached.
+        /// </remarks>
         public async Task<AvailableSlotsResponse> GetAvailableSlotsAsync(
             string doctorId, DateTime date, CancellationToken ct = default)
         {
@@ -282,6 +306,11 @@ namespace BMS.Application.Services
             };
         }
 
+        /// <inheritdoc />
+        /// <remarks>
+        /// Prefers doctors explicitly scheduled in <c>doctor_shifts</c> for <paramref name="date"/>;
+        /// falls back to the general doctor catalog when no shift rows are configured.
+        /// </remarks>
         public async Task<List<DoctorOptionDto>> GetAvailableDoctorsAsync(
             DateTime date, string? specialty = null, CancellationToken ct = default)
         {
@@ -362,6 +391,7 @@ namespace BMS.Application.Services
             return parts.Length > 1 ? parts[^1] : string.Empty;
         }
 
+        /// <inheritdoc />
         public async Task<BookAppointmentResponse?> GetByIdAsync(string appointmentId, CancellationToken ct = default)
         {
             var entity = await _repository.GetByIdAsync(appointmentId, ct);
@@ -382,6 +412,11 @@ namespace BMS.Application.Services
             return res;
         }
 
+        /// <inheritdoc />
+        /// <remarks>
+        /// When <paramref name="currentUserRole"/> is <c>Patient</c>, automatically scopes the query
+        /// to all patient identifiers associated with <paramref name="currentUserId"/> to prevent horizontal privilege escalation.
+        /// </remarks>
         public async Task<PagedResult<AppointmentReadDto>> GetFilteredAsync(
             AppointmentFilterRequest filter,
             string? currentUserId,
@@ -476,6 +511,7 @@ namespace BMS.Application.Services
             return new PagedResult<AppointmentReadDto>(dtos, filter.Page, filter.PageSize, total);
         }
 
+        /// <inheritdoc />
         public async Task<IEnumerable<AppointmentReadDto>> GetAllAsync(CancellationToken ct = default)
         {
             var list = (await _repository.GetAllAsync(ct)).ToList();
@@ -512,6 +548,7 @@ namespace BMS.Application.Services
             });
         }
 
+        /// <inheritdoc />
         public async Task<AppointmentReadDto?> GetDetailByIdAsync(string id, CancellationToken ct = default)
         {
             var a = await _repository.GetByIdAsync(id, ct);
@@ -554,6 +591,7 @@ namespace BMS.Application.Services
             dto.PatientGender = pat.Gender.ToString();
         }
 
+        /// <inheritdoc />
         public async Task<AppointmentReadDto> CreateAsync(AppointmentCreateDto dto, CancellationToken ct = default)
         {
             var appointmentDate = dto.AppointmentDate ?? dto.AppointmentTime?.Date ?? DateTime.UtcNow.Date;
@@ -595,6 +633,7 @@ namespace BMS.Application.Services
             return MapToReadDto(entity);
         }
 
+        /// <inheritdoc />
         public async Task<bool> UpdateAsync(string id, AppointmentUpdateDto dto, CancellationToken ct = default)
         {
             var entity = await _repository.GetByIdAsync(id, ct);
@@ -642,6 +681,7 @@ namespace BMS.Application.Services
             return true;
         }
 
+        /// <inheritdoc />
         public async Task<bool> DeleteAsync(string id, CancellationToken ct = default)
         {
             var entity = await _repository.GetByIdAsync(id, ct);
@@ -650,6 +690,7 @@ namespace BMS.Application.Services
             return await _repository.DeleteAsync(entity.Id, ct);
         }
 
+        /// <inheritdoc />
         public async Task<IEnumerable<AppointmentReadDto>> GetByPatientIdAsync(string patientId, CancellationToken ct = default)
         {
             var list = await _repository.GetByPatientIdAsync(patientId, ct);

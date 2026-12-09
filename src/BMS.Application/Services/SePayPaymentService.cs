@@ -14,8 +14,15 @@ using Microsoft.Extensions.Options;
 namespace BMS.Application.Services;
 
 /// <summary>
-/// Confirms an appointment or additional test order when SePay reports an incoming bank transfer.
+/// Application service orchestrating SePay VietQR bank-transfer checkout, sandbox simulation,
+/// and incoming webhook reconciliation for appointments and doctor-prescribed additional test orders
+/// (UC24, UC37, UC87).
 /// </summary>
+/// <remarks>
+/// Matches incoming bank transfers by embedded payment codes (<c>APT...</c> or <c>ORD...</c>),
+/// validates minimum transfer amounts, updates appointment/order and invoice records atomically,
+/// and dispatches confirmation notifications.
+/// </remarks>
 public sealed class SePayPaymentService(
     IAppointmentRepository appointments,
     ITestPackageRepository packages,
@@ -30,12 +37,27 @@ public sealed class SePayPaymentService(
     private static readonly Regex AppointmentCodePattern = new(@"APT-?\d{6}-?\d+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex OrderCodePattern = new(@"ORD-?\d{8}-?\d+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    /// <summary>
+    /// Gets a value indicating whether the server has both a bank account number and bank code configured for VietQR generation.
+    /// </summary>
     public bool IsConfigured =>
         !string.IsNullOrWhiteSpace(options.Value.AccountNumber) &&
         !string.IsNullOrWhiteSpace(options.Value.BankCode);
 
+    /// <summary>
+    /// Determines whether the caller is permitted to trigger demo/sandbox payment simulation.
+    /// </summary>
+    /// <param name="isPatient">
+    /// <see langword="true"/> if the authenticated user holds only the Patient role; staff roles may always simulate.
+    /// </param>
+    /// <returns><see langword="true"/> for staff roles, or for patients when <see cref="SePayOptions.EnableSandbox"/> is enabled.</returns>
     public bool CanSimulate(bool isPatient) => !isPatient || options.Value.EnableSandbox;
 
+    /// <summary>
+    /// Validates the incoming SePay webhook <c>Authorization</c> header against <see cref="SePayOptions.WebhookApiKey"/>.
+    /// </summary>
+    /// <param name="authorizationHeader">Raw <c>Authorization</c> header value (supports <c>Apikey &lt;key&gt;</c> or <c>Bearer &lt;key&gt;</c>).</param>
+    /// <returns><see langword="true"/> when no webhook key is configured or the provided token matches exactly.</returns>
     public bool ApiKeyMatches(string? authorizationHeader)
     {
         var expected = options.Value.WebhookApiKey?.Trim();
@@ -52,6 +74,14 @@ public sealed class SePayPaymentService(
         return string.Equals(provided, expected, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// Builds VietQR checkout details and current settlement state for a booked appointment.
+    /// </summary>
+    /// <param name="appointmentId">Appointment MongoDB ID or human-readable appointment code.</param>
+    /// <param name="currentUserId">Authenticated user identifier used for patient ownership verification.</param>
+    /// <param name="isPatient">Indicates whether patient-level ownership isolation must be enforced.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The populated <see cref="SePayCheckoutDto"/>, or <see langword="null"/> if not found or unauthorized.</returns>
     public async Task<SePayCheckoutDto?> GetCheckoutAsync(string appointmentId, string? currentUserId, bool isPatient, CancellationToken ct)
     {
         var appointment = await FindAppointmentAsync(appointmentId, ct);
@@ -106,6 +136,14 @@ public sealed class SePayPaymentService(
         };
     }
 
+    /// <summary>
+    /// Simulates a successful SePay transfer for an appointment and marks its linked unpaid invoice as paid.
+    /// </summary>
+    /// <param name="appointmentId">Target appointment ID or appointment code.</param>
+    /// <param name="currentUserId">Authenticated user identifier.</param>
+    /// <param name="isPatient">Indicates whether patient ownership and sandbox permissions apply.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns><see langword="true"/> if the appointment transitioned to confirmed; otherwise <see langword="false"/>.</returns>
     public async Task<bool> SimulatePaymentSuccessAsync(string appointmentId, string? currentUserId, bool isPatient, CancellationToken ct)
     {
         if (!CanSimulate(isPatient)) return false;
@@ -148,6 +186,16 @@ public sealed class SePayPaymentService(
         return confirmed;
     }
 
+    /// <summary>
+    /// Processes an incoming SePay bank-transfer webhook notification idempotently.
+    /// </summary>
+    /// <remarks>
+    /// Ignores outgoing transfers (<c>TransferType != "in"</c>), attempts to match an additional
+    /// test order first and then an appointment, verifies that the received amount covers the expected total,
+    /// and reconciles the corresponding invoice record.
+    /// </remarks>
+    /// <param name="payload">Webhook payload delivered by SePay.</param>
+    /// <param name="ct">Cancellation token.</param>
     public async Task HandleWebhookAsync(SePayWebhookPayload payload, CancellationToken ct)
     {
         if (!string.Equals(payload.TransferType, "in", StringComparison.OrdinalIgnoreCase))
@@ -232,6 +280,14 @@ public sealed class SePayPaymentService(
         }
     }
 
+    /// <summary>
+    /// Builds VietQR checkout details for a doctor-ordered additional test order.
+    /// </summary>
+    /// <param name="orderId">Test order identifier or order number.</param>
+    /// <param name="currentUserId">Authenticated user identifier for patient ownership checks.</param>
+    /// <param name="isPatient">Indicates whether patient-level ownership isolation applies.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>The populated <see cref="SePayCheckoutDto"/>, or <see langword="null"/> if not found, cancelled, or unauthorized.</returns>
     public async Task<SePayCheckoutDto?> GetOrderCheckoutAsync(string orderId, string? currentUserId, bool isPatient, CancellationToken ct)
     {
         if (orders == null || string.IsNullOrWhiteSpace(orderId)) return null;
@@ -296,6 +352,14 @@ public sealed class SePayPaymentService(
         };
     }
 
+    /// <summary>
+    /// Simulates SePay payment settlement for an additional test order and releases it to the laboratory queue.
+    /// </summary>
+    /// <param name="orderId">Additional test order identifier or order number.</param>
+    /// <param name="currentUserId">Authenticated user identifier.</param>
+    /// <param name="isPatient">Indicates whether patient ownership and sandbox restrictions apply.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns><see langword="true"/> if the order is now settled (including idempotent repeats); otherwise <see langword="false"/>.</returns>
     public async Task<bool> SimulateOrderPaymentSuccessAsync(string orderId, string? currentUserId, bool isPatient, CancellationToken ct)
     {
         if (!CanSimulate(isPatient) || orders == null || string.IsNullOrWhiteSpace(orderId)) return false;
@@ -315,6 +379,13 @@ public sealed class SePayPaymentService(
         return await SettleOrderPaymentAsync(order, demoTxId, order.TotalAmount, currentUserId ?? "SEPAY-DEMO", ct);
     }
 
+    /// <summary>
+    /// Retrieves doctor-prescribed additional test orders belonging to the authenticated patient.
+    /// </summary>
+    /// <param name="currentUserId">Authenticated user or patient identifier.</param>
+    /// <param name="onlyPending">When <see langword="true"/>, returns only unpaid orders awaiting payment.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>Ordered list of <see cref="PendingAdditionalOrderDto"/> summaries.</returns>
     public async Task<List<PendingAdditionalOrderDto>> GetPatientAdditionalOrdersAsync(
         string currentUserId,
         bool onlyPending,

@@ -13,9 +13,13 @@ using MongoDB.Driver;
 namespace BMS.Application.Services;
 
 /// <summary>
-/// Production Implementation of Laboratory Quality Control (QC) & Multi-Rule Westgard Evaluation Engine (UC73).
-/// Strictly adheres to ISO 15189 Quality Standards, CLSI C24-A3 guidelines, and Levey-Jennings plotting algorithms.
+/// Production implementation of <see cref="IQcService"/> providing Internal Quality Control (IQC)
+/// lot management, Levey-Jennings chart series generation, and Westgard multi-rule evaluation (UC95, UC111–UC118).
 /// </summary>
+/// <remarks>
+/// Adheres to ISO 15189 quality requirements and CLSI C24-A3 guidelines with write-through MongoDB persistence
+/// backed by an in-memory cache for low-latency Westgard rule evaluation.
+/// </remarks>
 public class QcService : IQcService
 {
     private readonly IMongoDatabase? _database;
@@ -31,12 +35,21 @@ public class QcService : IQcService
 
     private static bool _dbInitialized;
 
+    /// <summary>
+    /// Initializes a new instance of <see cref="QcService"/>.
+    /// </summary>
+    /// <param name="logger">Structured logger for QC lot creation, violations, and CAPA sign-offs.</param>
+    /// <param name="database">Optional MongoDB database instance; when omitted, runs purely in-memory for tests.</param>
     public QcService(ILogger<QcService> logger, IMongoDatabase? database = null)
     {
         _logger = logger;
         _database = database;
     }
 
+    /// <summary>
+    /// Lazily synchronizes the in-memory QC lot and run caches with MongoDB on first access,
+    /// seeding default control lots and runs if the collections are empty.
+    /// </summary>
     private async Task EnsureMongoLoadedAsync(CancellationToken ct)
     {
         if (_database == null || _dbInitialized) return;
@@ -120,6 +133,7 @@ public class QcService : IQcService
         }
     }
 
+    /// <inheritdoc />
     public async Task<List<QcLotDto>> GetLotsAsync(bool? activeOnly = null, string? analyte = null, CancellationToken ct = default)
     {
         await EnsureMongoLoadedAsync(ct);
@@ -144,6 +158,7 @@ public class QcService : IQcService
         return await Task.FromResult(result);
     }
 
+    /// <inheritdoc />
     public async Task<QcLotDto?> GetLotByIdAsync(string lotId, CancellationToken ct = default)
     {
         if (_lots.TryGetValue(lotId, out var lot))
@@ -240,6 +255,7 @@ public class QcService : IQcService
         return await Task.FromResult(MapLotToDto(lot));
     }
 
+    /// <inheritdoc />
     public async Task<QcLotDto> UpdateLotAsync(string lotId, UpdateQcLotDto dto, CancellationToken ct = default)
     {
         if (!_lots.TryGetValue(lotId, out var lot))
@@ -257,6 +273,7 @@ public class QcService : IQcService
         return await Task.FromResult(MapLotToDto(lot));
     }
 
+    /// <inheritdoc />
     public async Task<bool> ToggleLotStatusAsync(string lotId, CancellationToken ct = default)
     {
         await EnsureMongoLoadedAsync(ct);
@@ -374,6 +391,7 @@ public class QcService : IQcService
         });
     }
 
+    /// <inheritdoc />
     public async Task<LeveyJenningsChartDto> GetLeveyJenningsDataAsync(string lotId, CancellationToken ct = default)
     {
         if (!_lots.TryGetValue(lotId, out var lot))
@@ -478,6 +496,7 @@ public class QcService : IQcService
         });
     }
 
+    /// <inheritdoc />
     public async Task<QcDashboardSummaryDto> GetDashboardSummaryAsync(CancellationToken ct = default)
     {
         await EnsureMongoLoadedAsync(ct);
@@ -506,6 +525,7 @@ public class QcService : IQcService
         });
     }
 
+    /// <inheritdoc />
     public async Task<List<QcEvaluationResultDto>> GetActiveQcFlagsAsync(CancellationToken ct = default)
     {
         await EnsureMongoLoadedAsync(ct);
