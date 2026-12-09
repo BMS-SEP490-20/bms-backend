@@ -6,9 +6,18 @@ using BMS.Core.Interfaces;
 
 namespace BMS.Application.Services;
 
-/// <summary>UC61 profile use cases, scoped to professional details rather than login credentials.</summary>
+/// <summary>
+/// Application service implementing laboratory staff professional profile management (UC96–UC99).
+/// </summary>
+/// <remarks>
+/// Manages professional qualifications, room assignments, optimistic concurrency revisions,
+/// and append-only audit trails independently of user authentication credentials.
+/// </remarks>
+/// <param name="repository">Persistence repository for lab profiles, active rooms, and eligible accounts.</param>
+/// <param name="clock">Time provider used for UTC audit timestamps and Vietnam (+07:00) clinic day boundaries.</param>
 public sealed class LabProfileService(ILabProfileRepository repository, TimeProvider clock) : ILabProfileService
 {
+    /// <inheritdoc />
     public async Task<LabProfileListDto> ListAsync(LabProfileFilterDto filter, CancellationToken ct = default)
     {
         if (filter.Page < 1 || filter.Page > 10000 || filter.PageSize < 1 || filter.PageSize > 100 || filter.Search?.Length > 100 || filter.RoomId?.Length > 100 ||
@@ -20,6 +29,7 @@ public sealed class LabProfileService(ILabProfileRepository repository, TimeProv
         return new(items.Select(p => Map(p, rooms)).ToList(), total, filter.Page, filter.PageSize, (int)Math.Ceiling((double)total / filter.PageSize));
     }
 
+    /// <inheritdoc />
     public async Task<LabProfileDto?> GetAsync(string id, CancellationToken ct = default)
     {
         ValidateId(id);
@@ -27,7 +37,10 @@ public sealed class LabProfileService(ILabProfileRepository repository, TimeProv
         return profile is null ? null : Map(profile, await repository.RoomsAsync(ct));
     }
 
+    /// <inheritdoc />
     public Task<List<LabProfileRoom>> RoomsAsync(CancellationToken ct = default) => repository.RoomsAsync(ct);
+
+    /// <inheritdoc />
     public async Task<LabProfileAccountsDto> AccountsAsync(string? search, int page, int pageSize, CancellationToken ct = default)
     {
         if (search?.Length > 100 || page < 1 || page > 10000 || pageSize < 1 || pageSize > 100)
@@ -35,6 +48,12 @@ public sealed class LabProfileService(ILabProfileRepository repository, TimeProv
         var (items, total) = await repository.AccountsAsync(search?.Trim(), page, pageSize, ct);
         return new(items, total, page, pageSize, (int)Math.Ceiling((double)total / pageSize));
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Enforces a 1-to-1 invariant between an eligible Lab account and a profile (including archived profiles)
+    /// and records the initial <c>Create</c> audit snapshot.
+    /// </remarks>
     public async Task<LabProfileDto> CreateAsync(CreateLabProfileDto input, LabProfileActor actor, CancellationToken ct = default)
     {
         ValidateId(input.AccountId); ValidateActor(actor);
@@ -57,6 +76,12 @@ public sealed class LabProfileService(ILabProfileRepository repository, TimeProv
         if (!await repository.InsertAsync(profile, ct)) throw new LabProfileConflictException("Tài khoản vừa được tạo hồ sơ. Vui lòng tải lại.");
         return Map(profile, rooms);
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Verifies optimistic concurrency via <see cref="UpdateLabProfileDto.ExpectedRevision"/>,
+    /// confirms the linked account is still an active Lab staff member, and persists before/after audit snapshots.
+    /// </remarks>
     public async Task<LabProfileDto> UpdateAsync(string id, UpdateLabProfileDto input, LabProfileActor actor, CancellationToken ct = default)
     {
         ValidateId(id); ValidateActor(actor); ValidateRevision(input.ExpectedRevision);
@@ -71,6 +96,12 @@ public sealed class LabProfileService(ILabProfileRepository repository, TimeProv
         var updated = await repository.UpdateAsync(current.Id, input.ExpectedRevision!.Value, details, audit, ct) ?? throw Stale();
         return Map(updated, rooms);
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Blocks logical deletion when the staff member still has active or future shift assignments
+    /// starting from the current clinic day (<c>UTC+7</c> midnight converted to UTC).
+    /// </remarks>
     public async Task DeleteAsync(string id, DeleteLabProfileDto input, LabProfileActor actor, CancellationToken ct = default)
     {
         ValidateId(id); ValidateActor(actor); ValidateRevision(input.ExpectedRevision);
@@ -87,16 +118,24 @@ public sealed class LabProfileService(ILabProfileRepository repository, TimeProv
             new(current.FullName, current.Qualification, current.AssignedRoom), null);
         if (!await repository.DeleteAsync(current.Id, input.ExpectedRevision!.Value, audit, ct)) throw Stale();
     }
+
+    /// <summary>Creates a standardized optimistic-concurrency conflict exception.</summary>
     private static LabProfileConflictException Stale() => new("Hồ sơ đã được thay đổi. Hãy tải lại dữ liệu trước khi thử lại.");
+
+    /// <summary>Validates that a client-supplied revision number is present and within the safe incrementable range.</summary>
     private static void ValidateRevision(long? revision)
     {
         if (!revision.HasValue || revision < 0 || revision == long.MaxValue)
             throw new DomainValidationException("INVALID_LAB_PROFILE_REVISION", "Cần phiên bản hồ sơ hợp lệ. Hãy tải lại dữ liệu.");
     }
+
+    /// <summary>Ensures the authenticated actor carrying out a write operation has a non-empty identifier.</summary>
     private static void ValidateActor(LabProfileActor actor)
     {
         if (string.IsNullOrWhiteSpace(actor.Id)) throw new ForbiddenAccessException("Không xác định được người thực hiện.");
     }
+
+    /// <summary>Validates required profile fields and returns a trimmed <see cref="LabProfileSnapshot"/>.</summary>
     private static LabProfileSnapshot ValidateDetails(string fullName, string qualification, string room, string reason)
     {
         if (string.IsNullOrWhiteSpace(fullName) || fullName.Length > 200 || string.IsNullOrWhiteSpace(qualification) || qualification.Length > 500 ||
@@ -104,16 +143,22 @@ public sealed class LabProfileService(ILabProfileRepository repository, TimeProv
             throw new DomainValidationException("INVALID_LAB_PROFILE", "Họ tên (tối đa 200), chuyên môn (tối đa 500), phòng và lý do (5–500 ký tự) là bắt buộc.");
         return new(fullName.Trim(), qualification.Trim(), room.Trim());
     }
+
+    /// <summary>Verifies that <paramref name="room"/> references an active laboratory room and returns the room catalog.</summary>
     private async Task<List<LabProfileRoom>> ValidateRoom(string room, CancellationToken ct)
     {
         var rooms = await repository.RoomsAsync(ct);
         if (!rooms.Any(r => r.Id == room)) throw new DomainValidationException("INVALID_LAB_ROOM", "Phòng Lab không tồn tại hoặc không còn hoạt động.");
         return rooms;
     }
+
+    /// <summary>Validates that a profile or account identifier is non-empty and within length limits.</summary>
     private static void ValidateId(string id)
     {
         if (string.IsNullOrWhiteSpace(id) || id.Length > 100) throw new DomainValidationException("INVALID_LAB_PROFILE_ID", "Mã hồ sơ không hợp lệ.");
     }
+
+    /// <summary>Maps a <see cref="LabUserProfile"/> entity to <see cref="LabProfileDto"/> with resolved room display name.</summary>
     private static LabProfileDto Map(LabUserProfile p, List<LabProfileRoom> rooms) => new(p.Id, p.FullName, p.Qualification,
         p.AssignedRoom, rooms.FirstOrDefault(r => r.Id == p.AssignedRoom)?.Name ?? p.AssignedRoom, p.Revision, p.CreatedAt, p.UpdatedAt);
 }
