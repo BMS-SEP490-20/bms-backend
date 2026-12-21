@@ -51,7 +51,7 @@ public sealed class SePayPaymentService(
     /// <see langword="true"/> if the authenticated user holds only the Patient role; staff roles may always simulate.
     /// </param>
     /// <returns><see langword="true"/> for staff roles, or for patients when <see cref="SePayOptions.EnableSandbox"/> is enabled.</returns>
-    public bool CanSimulate(bool isPatient) => !isPatient || options.Value.EnableSandbox;
+    public bool CanSimulate(bool isPatient) => !isPatient;
 
     /// <summary>
     /// Validates the incoming SePay webhook <c>Authorization</c> header against <see cref="SePayOptions.WebhookApiKey"/>.
@@ -389,7 +389,8 @@ public sealed class SePayPaymentService(
     public async Task<List<PendingAdditionalOrderDto>> GetPatientAdditionalOrdersAsync(
         string currentUserId,
         bool onlyPending,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool isPatient = true)
     {
         if (orders == null || string.IsNullOrWhiteSpace(currentUserId)) return [];
         var patientKeys = new HashSet<string>(StringComparer.Ordinal) { currentUserId.Trim() };
@@ -428,7 +429,7 @@ public sealed class SePayPaymentService(
             }
 
             SePayCheckoutDto? checkout = !paid
-                ? await GetOrderCheckoutAsync(order.Id, currentUserId, isPatient: false, ct)
+                ? await GetOrderCheckoutAsync(order.Id, currentUserId, isPatient, ct)
                 : null;
 
             results.Add(new PendingAdditionalOrderDto
