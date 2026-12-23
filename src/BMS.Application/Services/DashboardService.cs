@@ -170,7 +170,8 @@ public class DashboardService : IDashboardService
 
                         foreach (var doc in apptDocs)
                         {
-                            var statusStr = doc.Contains("status") ? doc["status"].AsString : "Đã đặt";
+                            var docId = SafeBsonStr(doc, "_id");
+                            var statusStr = SafeBsonStr(doc, "status", "Đã đặt");
                             var apptDate = doc.Contains("appointment_date") && doc["appointment_date"].IsBsonDateTime
                                 ? doc["appointment_date"].ToUniversalTime()
                                 : DateTime.UtcNow;
@@ -182,11 +183,11 @@ public class DashboardService : IDashboardService
 
                             upcomingAppts.Add(new DashboardAppointmentItemDto
                             {
-                                Id = doc["_id"].AsString,
-                                AppointmentCode = doc.Contains("queue_number") ? doc["queue_number"].AsString : doc["_id"].AsString,
+                                Id = docId,
+                                AppointmentCode = SafeBsonStr(doc, "queue_number", SafeBsonStr(doc, "appointment_code", docId)),
                                 PatientName = resolvedUserName,
                                 PackageName = doc.Contains("package_ids") && doc["package_ids"].IsBsonArray && doc["package_ids"].AsBsonArray.Count > 0
-                                    ? string.Join(", ", doc["package_ids"].AsBsonArray.Select(p => p.AsString))
+                                    ? string.Join(", ", doc["package_ids"].AsBsonArray.Where(p => !p.IsBsonNull).Select(p => p.IsString ? p.AsString : p.ToString()))
                                     : "Xét nghiệm tổng quát",
                                 AppointmentTime = apptDate,
                                 Status = statusStr,
@@ -210,7 +211,7 @@ public class DashboardService : IDashboardService
 
                         foreach (var doc in resultDocs)
                         {
-                            var statusStr = doc.Contains("status") ? doc["status"].AsString : "Chờ duyệt";
+                            var statusStr = SafeBsonStr(doc, "status", "Chờ duyệt");
                             var releasedDate = doc.Contains("approved_at") && doc["approved_at"].IsBsonDateTime
                                 ? doc["approved_at"].ToUniversalTime()
                                 : (doc.Contains("created_at") && doc["created_at"].IsBsonDateTime ? doc["created_at"].ToUniversalTime() : DateTime.UtcNow);
@@ -220,13 +221,14 @@ public class DashboardService : IDashboardService
                                 readyResultsCount++;
                             }
 
+                            var conclusionText = SafeBsonStr(doc, "conclusion_notes");
                             recentResults.Add(new DashboardResultItemDto
                             {
-                                TestOrderId = doc["_id"].AsString,
-                                PackageName = doc.Contains("package_id") ? doc["package_id"].AsString : "Xét nghiệm sinh hóa",
+                                TestOrderId = SafeBsonStr(doc, "_id"),
+                                PackageName = SafeBsonStr(doc, "package_id", "Xét nghiệm sinh hóa"),
                                 ReleasedAt = releasedDate,
                                 Status = statusStr.Equals("Approved", StringComparison.OrdinalIgnoreCase) ? "Đã duyệt" : statusStr,
-                                HasAbnormalFlag = doc.Contains("conclusion_notes") && doc["conclusion_notes"].AsString.Contains("CẢNH BÁO")
+                                HasAbnormalFlag = conclusionText.Contains("CẢNH BÁO", StringComparison.OrdinalIgnoreCase)
                             });
                         }
                     }
@@ -292,14 +294,15 @@ public class DashboardService : IDashboardService
                         var recent = await _appointmentsCol.Find(Builders<BsonDocument>.Filter.Empty).Limit(5).ToListAsync();
                         foreach (var d in recent)
                         {
+                            var dId = SafeBsonStr(d, "_id");
                             todaySchedule.Add(new DashboardAppointmentItemDto
                             {
-                                Id = d["_id"].AsString,
-                                AppointmentCode = d.Contains("queue_number") ? d["queue_number"].AsString : d["_id"].AsString,
-                                PatientName = "Bệnh nhân " + (d.Contains("patient_id") ? d["patient_id"].AsString : "BMS"),
+                                Id = dId,
+                                AppointmentCode = SafeBsonStr(d, "queue_number", SafeBsonStr(d, "appointment_code", dId)),
+                                PatientName = "Bệnh nhân " + SafeBsonStr(d, "patient_id", "BMS"),
                                 PackageName = "Gói chỉ định khám",
                                 AppointmentTime = d.Contains("appointment_date") && d["appointment_date"].IsBsonDateTime ? d["appointment_date"].ToUniversalTime() : DateTime.UtcNow,
-                                Status = d.Contains("status") ? d["status"].AsString : "Chờ khám"
+                                Status = SafeBsonStr(d, "status", "Chờ khám")
                             });
                         }
                     }
@@ -583,5 +586,13 @@ public class DashboardService : IDashboardService
                 new() { Key = "iot", Title = "Thiết bị IoT", Value = $"{ops.IotDevices.Online}/{ops.IotDevices.Online + ops.IotDevices.Offline}", Icon = "cpu", ColorVariant = "success", Subtitle = "Đang hoạt động / tổng" }
             }
         };
+    }
+
+    private static string SafeBsonStr(BsonDocument doc, string key, string fallback = "")
+    {
+        if (!doc.TryGetValue(key, out var val) || val.IsBsonNull) return fallback;
+        if (val.IsString) return string.IsNullOrWhiteSpace(val.AsString) ? fallback : val.AsString;
+        if (val.IsObjectId) return val.AsObjectId.ToString();
+        return val.ToString() ?? fallback;
     }
 }

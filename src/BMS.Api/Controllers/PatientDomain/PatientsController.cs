@@ -28,7 +28,7 @@ public class PatientsController(
     /// Searches and filters patient profiles by code, name, phone number, or CCCD/CMND.
     /// Doctors receive full clinical profiles; Receptionists receive basic identity fields only for appointment booking.
     /// </summary>
-    [Authorize(Roles = RoleNames.Doctor + "," + RoleNames.Receptionist)]
+    [Authorize(Roles = RoleNames.Doctor + "," + RoleNames.Receptionist + "," + RoleNames.Lab + "," + RoleNames.Manager)]
     [HttpGet]
     [ProducesResponseType(typeof(PagedResult<PatientInformationDto>), StatusCodes.Status200OK)]
     public async Task<ActionResult<PagedResult<PatientInformationDto>>> SearchPatients(

@@ -173,7 +173,7 @@ public class TestResultsController : ControllerBase
 
                 if (doc != null)
                 {
-                    var docPatientId = doc.Contains("patient_id") ? doc["patient_id"].AsString : (doc.Contains("patientId") ? doc["patientId"].AsString : "");
+                    var docPatientId = ReadString(doc, "patient_id", "patientId");
 
                     if (User.IsInRole(RoleNames.Patient))
                     {
@@ -282,7 +282,7 @@ public class TestResultsController : ControllerBase
                 return NotFound(new { success = false, code = "MSG-ERR-RESULT-NOT-FOUND", message = $"Không tìm thấy kết quả xét nghiệm với mã '{id}'." });
             }
 
-            var docPatientId = doc.Contains("patient_id") ? doc["patient_id"].AsString : (doc.Contains("patientId") ? doc["patientId"].AsString : "");
+            var docPatientId = ReadString(doc, "patient_id", "patientId");
 
             if (User?.IsInRole(RoleNames.Patient) == true)
             {
@@ -1021,7 +1021,7 @@ public class TestResultsController : ControllerBase
                 var code = ReadString(p, "code", "criterionCode", "abbreviation");
                 var normFlag = NormalizeFlag(MapResultFlag(p.Contains("flag") ? p["flag"] : null));
                 var isPanicParam = normFlag.Contains("PANIC", StringComparison.OrdinalIgnoreCase);
-                var isAbnParam = isPanicParam || (p.Contains("is_abnormal") && p["is_abnormal"].IsBoolean) || normFlag != "NORMAL";
+                var isAbnParam = isPanicParam || (p.Contains("is_abnormal") && p["is_abnormal"].IsBoolean && p["is_abnormal"].AsBoolean) || normFlag != "NORMAL";
                 if (isPanicParam) panicCount++;
                 if (isAbnParam)
                 {
@@ -1062,7 +1062,7 @@ public class TestResultsController : ControllerBase
             packageName = packageName,
             patientId = patientId,
             patientName = patientName,
-            status = d.Contains("status") ? d["status"].AsString : (isApproved ? "Approved" : "Entered"),
+            status = !string.IsNullOrWhiteSpace(ReadString(d, "status", "Status")) ? ReadString(d, "status", "Status") : (isApproved ? "Approved" : "Entered"),
             isOfficialRelease = isApproved,
             analysisRun = analysisRun,
             isPanic = panicCount > 0,

@@ -126,8 +126,8 @@ public class InvoicesController(IReceiptService receiptService) : ControllerBase
         [FromBody] PayInvoiceRequest request,
         CancellationToken ct = default)
     {
-        var cashierId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "CASHIER-SYS";
-        var cashierName = User.FindFirst(ClaimTypes.Name)?.Value ?? User.Identity?.Name ?? "Thu ngân BMS";
+        var cashierId = User.FindFirst("sub")?.Value ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? "CASHIER-SYS";
+        var cashierName = User.FindFirst("name")?.Value ?? User.FindFirst(ClaimTypes.Name)?.Value ?? User.Identity?.Name ?? "Thu ngân BMS";
 
         try
         {

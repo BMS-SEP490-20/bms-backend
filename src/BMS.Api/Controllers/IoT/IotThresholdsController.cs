@@ -108,7 +108,7 @@ public class IotThresholdsController : ControllerBase
             });
         }
 
-        var userName = User.FindFirst(ClaimTypes.Name)?.Value ?? "Manager";
+        var userName = User.FindFirst("name")?.Value ?? User.FindFirst(ClaimTypes.Name)?.Value ?? "Manager";
         var updated = await _thresholdService.UpdateThresholdAsync(deviceId, request, userName);
         await SyncAndPushHardwareConfigAsync(deviceId);
         if (updated == null)
@@ -135,7 +135,7 @@ public class IotThresholdsController : ControllerBase
     [HttpPost("batch")]
     public async Task<IActionResult> BatchUpdateThresholds([FromBody] BatchUpdateIotThresholdsRequestDto request)
     {
-        var userName = User.FindFirst(ClaimTypes.Name)?.Value ?? "Manager";
+        var userName = User.FindFirst("name")?.Value ?? User.FindFirst(ClaimTypes.Name)?.Value ?? "Manager";
         var success = await _thresholdService.BatchUpdateThresholdsAsync(request, userName);
         if (success && request?.Devices != null)
         {
@@ -166,7 +166,7 @@ public class IotThresholdsController : ControllerBase
     [HttpPost("reset-defaults")]
     public async Task<IActionResult> ResetDefaults()
     {
-        var userName = User.FindFirst(ClaimTypes.Name)?.Value ?? "Manager";
+        var userName = User.FindFirst("name")?.Value ?? User.FindFirst(ClaimTypes.Name)?.Value ?? "Manager";
         await _thresholdService.ResetDefaultsAsync(userName);
         await SyncAndPushHardwareConfigAsync();
         var summary = await _thresholdService.GetConfigSummaryAsync();

@@ -105,7 +105,7 @@ public class TestReportsController : ControllerBase
     public async Task<IActionResult> GenerateReport(string orderId, [FromBody] GenerateTestReportRequestDto request)
     {
         request.OrderId = orderId;
-        var currentUserId = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+        var currentUserId = User.FindFirst("sub")?.Value ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         var report = await _testReportService.GenerateReportAsync(request, currentUserId);
 
         return Ok(new

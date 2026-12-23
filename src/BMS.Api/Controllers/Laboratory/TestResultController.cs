@@ -149,7 +149,7 @@ namespace BMS.Api.Controllers.Laboratory
 
             dto.ApproverId = User.FindFirst("sub")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? string.Empty;
             dto.ApproverName = User.FindFirst("name")?.Value ?? dto.ApproverId;
-            var userRole = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value ?? RoleNames.Doctor;
+            var userRole = User.FindFirst("role")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value ?? RoleNames.Doctor;
             dto.ApproverRole = userRole;
             var result = await _service.ApproveAsync(id, dto, ct);
             return Ok(new

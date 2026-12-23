@@ -1,3 +1,4 @@
+using BMS.Core.Entities;
 using BMS.Core.Exceptions;
 using System.Security.Claims;
 using BMS.Application.DTOs;
@@ -6,6 +7,8 @@ using BMS.Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using MongoDB.Bson;
+using MongoDB.Driver;
 
 namespace BMS.Api.Controllers.Auth;
 
@@ -19,17 +22,20 @@ public sealed class AuthController : ControllerBase
     private readonly IOtpService _otpService;
     private readonly ILogger<AuthController> _logger;
     private readonly IConfiguration? _configuration;
+    private readonly IMongoDatabase? _database;
 
     public AuthController(
         IAuthService authService,
         IOtpService otpService,
         ILogger<AuthController> logger,
-        IConfiguration? configuration = null)
+        IConfiguration? configuration = null,
+        IMongoDatabase? database = null)
     {
         _authService = authService;
         _otpService = otpService;
         _logger = logger;
         _configuration = configuration;
+        _database = database;
     }
 
     /// <summary>Public client-safe OAuth configuration so frontend reads Google Client ID from backend (single source of truth).</summary>
@@ -52,6 +58,104 @@ public sealed class AuthController : ControllerBase
             googleClientId,
             googleEnabled = !string.IsNullOrEmpty(googleClientId)
         });
+    }
+
+    [HttpGet("demo-patients")]
+    [AllowAnonymous]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<IActionResult> GetDemoPatients(CancellationToken ct = default)
+    {
+        if (_database == null)
+        {
+            return Ok(new { success = true, data = Array.Empty<object>() });
+        }
+
+        static string Str(BsonDocument d, params string[] keys)
+        {
+            foreach (var k in keys)
+            {
+                if (d.TryGetValue(k, out var v) && !v.IsBsonNull)
+                {
+                    if (v.IsString && !string.IsNullOrWhiteSpace(v.AsString)) return v.AsString.Trim();
+                    if (v.IsObjectId) return v.AsObjectId.ToString();
+                }
+            }
+            return string.Empty;
+        }
+
+        static int? IntVal(BsonDocument d, params string[] keys)
+        {
+            foreach (var k in keys)
+            {
+                if (d.TryGetValue(k, out var v) && !v.IsBsonNull)
+                {
+                    if (v.IsInt32) return v.AsInt32;
+                    if (v.IsInt64) return (int)v.AsInt64;
+                    if (v.IsString && int.TryParse(v.AsString, out var n)) return n;
+                }
+            }
+            return null;
+        }
+
+        static bool BoolVal(BsonDocument d, bool fallback, params string[] keys)
+        {
+            foreach (var k in keys)
+            {
+                if (d.TryGetValue(k, out var v) && v.IsBoolean) return v.AsBoolean;
+            }
+            return fallback;
+        }
+
+        var staffPrefixes = new[] { "admin_", "manager_", "dr_", "tech_", "lab_", "labhead_", "recep_", "nurse_", "cashier_", "wh_" };
+        var staffRoles = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Admin", "Doctor", "Lab", "Receptionist", "Manager" };
+
+        var col = _database.GetCollection<BsonDocument>("accounts");
+        var docs = await col.Find(Builders<BsonDocument>.Filter.Empty).ToListAsync(ct);
+
+        var items = new List<object>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var d in docs)
+        {
+            if (BoolVal(d, false, "isDeleted", "IsDeleted")) continue;
+            if (!BoolVal(d, true, "isActive", "IsActive")) continue;
+            var status = IntVal(d, "status", "Status");
+            if (status == (int)UserStatus.PendingActivation) continue;
+
+            var roleId = IntVal(d, "roleId", "RoleId");
+            var roleStr = Str(d, "role", "Role");
+            if (!string.IsNullOrEmpty(roleStr) && staffRoles.Contains(roleStr)) continue;
+            var isPatient = roleId == (int)UserRole.Patient
+                || (!roleId.HasValue && roleStr.Equals("Patient", StringComparison.OrdinalIgnoreCase));
+            if (!isPatient) continue;
+
+            var username = Str(d, "username", "Username");
+            var email = Str(d, "email", "Email");
+            var loginKey = !string.IsNullOrEmpty(username) ? username : email;
+            if (string.IsNullOrEmpty(loginKey)) continue;
+            if (staffPrefixes.Any(p => loginKey.StartsWith(p, StringComparison.OrdinalIgnoreCase))) continue;
+            if (!seen.Add(loginKey)) continue;
+
+            var fullName = Str(d, "fullName", "FullName", "full_name");
+            var patientCode = Str(d, "patientCode", "PatientCode", "patient_code");
+            var id = Str(d, "_id");
+
+            items.Add(new
+            {
+                id,
+                username = loginKey,
+                fullName = string.IsNullOrEmpty(fullName) ? loginKey : fullName,
+                email,
+                patientCode
+            });
+        }
+
+        var ordered = items
+            .OrderByDescending(x => string.Equals((string)x.GetType().GetProperty("username")!.GetValue(x)!, "patient_tranvanan", StringComparison.OrdinalIgnoreCase))
+            .ThenBy(x => (string)x.GetType().GetProperty("fullName")!.GetValue(x)!, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return Ok(new { success = true, data = ordered });
     }
 
     /// <summary>Đăng nhập bằng username/email và mật khẩu.</summary>
