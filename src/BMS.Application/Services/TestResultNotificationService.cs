@@ -139,7 +139,8 @@ public class TestResultNotificationService : ITestResultNotificationService
             var patientsCol = _db.GetCollection<Patient>("patients");
             var pFilter = Builders<Patient>.Filter.Or(
                 Builders<Patient>.Filter.Eq(x => x.Id, dto.PatientId.Trim()),
-                Builders<Patient>.Filter.Eq(x => x.PatientCodeField, dto.PatientId.Trim())
+                Builders<Patient>.Filter.Eq(x => x.PatientCodeField, dto.PatientId.Trim()),
+                Builders<Patient>.Filter.Eq(x => x.AccountId, dto.PatientId.Trim())
             );
             var patient = await patientsCol.Find(pFilter).FirstOrDefaultAsync(ct);
             if (patient != null)
@@ -211,7 +212,8 @@ public class TestResultNotificationService : ITestResultNotificationService
                 var targetPat = await patientsCol.Find(
                     Builders<Patient>.Filter.Or(
                         Builders<Patient>.Filter.Eq(p => p.Id, dto.PatientId.Trim()),
-                        Builders<Patient>.Filter.Eq(p => p.PatientCodeField, dto.PatientId.Trim())))
+                        Builders<Patient>.Filter.Eq(p => p.PatientCodeField, dto.PatientId.Trim()),
+                        Builders<Patient>.Filter.Eq(p => p.AccountId, dto.PatientId.Trim())))
                     .FirstOrDefaultAsync(ct);
 
                 if (targetPat != null)

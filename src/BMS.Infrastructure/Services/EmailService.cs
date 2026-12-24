@@ -39,7 +39,7 @@ public class EmailService : IEmailService
             configuration["FrontendUrl"],
             configuration["PublicFrontendUrl"],
             Environment.GetEnvironmentVariable("PUBLIC_FRONTEND_URL"),
-            "https://bmslab.tech") ?? "https://bmslab.tech").TrimEnd('/');
+            "https://bmsys.tech") ?? "https://bmsys.tech").TrimEnd('/');
 
         _emailSettings = new EmailSettings
         {
@@ -240,8 +240,11 @@ public class EmailService : IEmailService
                 string subjectPrefix = isCriticalPanicValue ? "[CẢNH BÁO NGUY HIỂM] " : "[BMS Health] ";
                 using var mail = new MailMessage
                 {
-                    From = new MailAddress(_emailSettings.SenderEmail, _emailSettings.SenderName),
+                    From = new MailAddress(_emailSettings.SenderEmail, _emailSettings.SenderName, System.Text.Encoding.UTF8),
                     Subject = $"{subjectPrefix}{title}",
+                    SubjectEncoding = System.Text.Encoding.UTF8,
+                    BodyEncoding = System.Text.Encoding.UTF8,
+                    HeadersEncoding = System.Text.Encoding.UTF8,
                     Body = htmlBody,
                     IsBodyHtml = true
                 };
@@ -254,15 +257,15 @@ public class EmailService : IEmailService
                 return true;
             }
 
-            _logger.LogInformation(
-                "[BMS Email Service Simulation] Delivered test result email for Order {OrderId} to {Email}",
+            _logger.LogWarning(
+                "[BMS Email Service] Missing SMTP credentials; could not deliver test result email for Order {OrderId} to {Email}",
                 testOrderId, toEmail);
-            return true;
+            return false;
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "[BMS Email Warning] Failed to deliver test result email to {Email}. Using fallback simulation.", toEmail);
-            return true;
+            _logger.LogError(ex, "[BMS Email Error] Failed to deliver test result email to {Email}.", toEmail);
+            return false;
         }
     }
 
@@ -600,7 +603,7 @@ public class EmailService : IEmailService
                     <div class="card">
                         <div class="row"><span class="key">Mã phiếu xét nghiệm:</span><span class="val code">{{testOrderId}}</span></div>
                         <div class="row"><span class="key">Gói dịch vụ:</span><span class="val">{{packageName}}</span></div>
-                        <div class="row"><span class="key">Thời gian thông báo:</span><span class="val">{{DateTime.UtcNow.ToString("dd/MM/yyyy HH:mm:ss")}} (UTC)</span></div>
+                        <div class="row"><span class="key">Thời gian thông báo:</span><span class="val">{{DateTime.UtcNow.AddHours(7).ToString("dd/MM/yyyy HH:mm:ss")}} (GMT+7)</span></div>
                     </div>
 
                     <div style="text-align: center; margin: 24px 0;">

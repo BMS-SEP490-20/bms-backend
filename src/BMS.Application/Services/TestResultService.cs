@@ -32,6 +32,8 @@ namespace BMS.Application.Services
         private readonly IInventoryRepository? _inventory;
         private readonly IReferenceIntervalRepository? _referenceIntervals;
         private readonly IPatientRepository? _patients;
+        private readonly IEmailService? _emailService;
+        private readonly IUserRepository? _users;
 
         /// <summary>Creates the service.</summary>
         public TestResultService(
@@ -44,7 +46,9 @@ namespace BMS.Application.Services
             ITestOrderRepository? testOrders = null,
             IInventoryRepository? inventory = null,
             IReferenceIntervalRepository? referenceIntervals = null,
-            IPatientRepository? patients = null)
+            IPatientRepository? patients = null,
+            IEmailService? emailService = null,
+            IUserRepository? users = null)
         {
             _repo = repo;
             _appointmentRepo = appointmentRepo;
@@ -56,6 +60,8 @@ namespace BMS.Application.Services
             _inventory = inventory;
             _referenceIntervals = referenceIntervals;
             _patients = patients;
+            _emailService = emailService;
+            _users = users;
         }
 
         /// <inheritdoc />
@@ -481,6 +487,18 @@ namespace BMS.Application.Services
                 throw new ResourceNotFoundException(NotFoundCode, $"Test result '{id}' was not found.");
 
             var updated = await _repo.GetByIdAsync(entity.Id, ct) ?? entity;
+            if (!string.IsNullOrWhiteSpace(dto.PatientEmail))
+            {
+                await SendResultEmailSafeAsync(
+                    updated,
+                    dto.PatientEmail.Trim(),
+                    null,
+                    doctorConclusion,
+                    treatmentAdvice,
+                    followUpDate,
+                    null,
+                    ct);
+            }
             return ToDto(updated);
         }
 
@@ -550,6 +568,123 @@ namespace BMS.Application.Services
                 ReferenceId = result.TestResultId ?? result.Id,
                 CreatedAt = DateTime.UtcNow
             }, ct);
+
+            await SendResultEmailSafeAsync(
+                result,
+                dto.PatientEmail,
+                appointmentCode,
+                dto.DoctorConclusion ?? dto.Notes,
+                dto.TreatmentAdvice,
+                dto.FollowUpDate,
+                dto.ApproverName ?? dto.ApproverId,
+                ct);
+        }
+
+        private async Task SendResultEmailSafeAsync(
+            TestResult result,
+            string? explicitEmail,
+            string? appointmentCode,
+            string? conclusion,
+            string? advice,
+            string? followUpDate,
+            string? approverName,
+            CancellationToken ct)
+        {
+            if (_emailService == null) return;
+
+            try
+            {
+                string? patientId = result.PatientId;
+                string? packageName = null;
+                if (!string.IsNullOrWhiteSpace(result.AppointmentId))
+                {
+                    var appt = await _appointmentRepo.GetByIdAsync(result.AppointmentId, ct);
+                    if (appt != null)
+                    {
+                        if (string.IsNullOrWhiteSpace(patientId)) patientId = appt.PatientId;
+                        if (string.IsNullOrWhiteSpace(appointmentCode)) appointmentCode = appt.AppointmentCode;
+                        if (string.IsNullOrWhiteSpace(packageName)) packageName = appt.PackageCode ?? appt.PackageId;
+                    }
+                }
+
+                Patient? patient = null;
+                if (_patients != null && !string.IsNullOrWhiteSpace(patientId))
+                {
+                    patient = await _patients.GetByIdOrCodeAsync(patientId, ct)
+                           ?? await _patients.GetByAccountIdAsync(patientId, ct);
+                }
+
+                string? targetEmail = !string.IsNullOrWhiteSpace(explicitEmail) ? explicitEmail.Trim() : patient?.Email?.Trim();
+                string patientName = patient?.FullName ?? "Quý khách";
+
+                if (string.IsNullOrWhiteSpace(targetEmail) && _users != null)
+                {
+                    var accountLookupId = !string.IsNullOrWhiteSpace(patient?.AccountId) ? patient.AccountId : patientId;
+                    if (!string.IsNullOrWhiteSpace(accountLookupId))
+                    {
+                        var user = await _users.GetByIdAsync(accountLookupId, ct);
+                        if (user != null)
+                        {
+                            targetEmail = user.Email?.Trim();
+                            if (string.IsNullOrWhiteSpace(patient?.FullName) && !string.IsNullOrWhiteSpace(user.FullName))
+                                patientName = user.FullName;
+                        }
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(targetEmail) || !targetEmail.Contains('@'))
+                {
+                    _logger.LogWarning("[TestResultService] Skipping result email for {ResultId}: no valid patient email found (PatientId={PatientId})", result.Id, patientId);
+                    return;
+                }
+
+                var orderRef = !string.IsNullOrWhiteSpace(appointmentCode)
+                    ? appointmentCode
+                    : (!string.IsNullOrWhiteSpace(result.TestResultId) ? result.TestResultId : result.Id);
+
+                var criticalParams = (result.Items ?? [])
+                    .Where(i => i.Flag == ResultFlag.CriticalPanic)
+                    .Select(i => $"{i.CriterionCode}: {i.MeasuredValue}")
+                    .ToList();
+                var isPanic = result.IsPanic || criticalParams.Count > 0;
+
+                var title = isPanic
+                    ? $"Cảnh báo chỉ số nguy kịch — Kết quả xét nghiệm #{orderRef}"
+                    : $"Kết quả xét nghiệm #{orderRef} đã được Bác sĩ duyệt";
+
+                var doctorLabel = string.IsNullOrWhiteSpace(approverName) ? "Bác sĩ điều trị" : approverName;
+                var msgParts = new List<string>
+                {
+                    $"{doctorLabel} đã hoàn tất thẩm định và phê duyệt kết quả xét nghiệm của bạn."
+                };
+                if (!string.IsNullOrWhiteSpace(conclusion))
+                    msgParts.Add($"Kết luận: {conclusion.Trim()}");
+
+                var recParts = new List<string>();
+                if (!string.IsNullOrWhiteSpace(advice)) recParts.Add(advice.Trim());
+                if (!string.IsNullOrWhiteSpace(followUpDate)) recParts.Add($"Hẹn tái khám: {followUpDate.Trim()}");
+                var recommendation = recParts.Count > 0 ? string.Join(" · ", recParts) : null;
+
+                var sent = await _emailService.SendTestResultNotificationEmailAsync(
+                    targetEmail,
+                    patientName,
+                    orderRef,
+                    packageName,
+                    title,
+                    string.Join(" ", msgParts),
+                    isPanic,
+                    criticalParams,
+                    recommendation,
+                    ct);
+
+                _logger.LogInformation(
+                    "[TestResultService] Result email dispatch for {ResultId} to {Email}: {Sent}",
+                    result.Id, targetEmail, sent);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "[TestResultService] Non-fatal error sending result email for {ResultId}", result.Id);
+            }
         }
 
         private static List<TestResultItem> ToItems(IEnumerable<TestParameterDto>? parameters) =>

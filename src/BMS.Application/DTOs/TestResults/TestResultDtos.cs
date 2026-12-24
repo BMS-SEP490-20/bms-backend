@@ -148,6 +148,8 @@ public class ApproveTestResultDto
     public string? TreatmentAdvice { get; set; }
     /// <summary>Recommended follow-up date (ISO yyyy-MM-dd or display string).</summary>
     public string? FollowUpDate { get; set; }
+    /// <summary>Optional patient email confirmed by the doctor for result delivery.</summary>
+    public string? PatientEmail { get; set; }
 }
 
 /// <summary>Payload allowing an attending doctor to add or update clinical consultation fields without altering signed lab measurements.</summary>
@@ -158,4 +160,5 @@ public class UpdateClinicalConsultationDto
     public string? DoctorConclusion { get; set; }
     public string? TreatmentAdvice { get; set; }
     public string? FollowUpDate { get; set; }
+    public string? PatientEmail { get; set; }
 }
